@@ -1,0 +1,6 @@
+{
+  "name": "Function Team — Quản lý Tài sản & Vật tư",
+  "description": "Hệ thống điều hành đội nhóm, quản lý tài sản cố định, kho vật tư tiêu hao và kế hoạch bảo trì cho Function Team.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

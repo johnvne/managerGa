@@ -1,0 +1,804 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { createServer as createViteServer } from 'vite';
+
+type MemberAccessRole = 'admin' | 'user';
+type MemberShift = 'Hành chính' | 'Ca sáng' | 'Ca chiều' | 'Trực luân phiên';
+type MemberStatus = 'Đang làm việc' | 'Đang công tác' | 'Nghỉ phép';
+
+interface StoredMember {
+  id: string;
+  employeeCode: string;
+  name: string;
+  role: string;
+  accessRole: MemberAccessRole;
+  unit: string;
+  email: string;
+  phone: string;
+  shift: MemberShift;
+  status: MemberStatus;
+  avatar?: string;
+  username?: string;
+  passwordSalt?: string;
+  passwordHash?: string;
+  accountActive: boolean;
+}
+
+interface AuthStoreData {
+  adminClaimed: boolean;
+  members: StoredMember[];
+}
+
+interface PublicMember {
+  id: string;
+  employeeCode: string;
+  name: string;
+  role: string;
+  accessRole: MemberAccessRole;
+  unit: string;
+  email: string;
+  phone: string;
+  shift: MemberShift;
+  status: MemberStatus;
+  avatar?: string;
+  username?: string;
+  hasAccount: boolean;
+  accountActive: boolean;
+}
+
+interface SessionPayload {
+  sub: string;
+  role: MemberAccessRole;
+  jti: string;
+  exp: number;
+}
+
+const VALID_SHIFTS: readonly MemberShift[] = [
+  'Hành chính',
+  'Ca sáng',
+  'Ca chiều',
+  'Trực luân phiên',
+];
+const VALID_STATUSES: readonly MemberStatus[] = [
+  'Đang làm việc',
+  'Đang công tác',
+  'Nghỉ phép',
+];
+
+const DEFAULT_MEMBERS: StoredMember[] = [
+  {
+    id: 'mem-1',
+    employeeCode: 'NV-001',
+    name: 'Nguyễn Minh Quân',
+    role: 'Trưởng phòng Quản lý',
+    accessRole: 'admin',
+    unit: 'Ban điều hành',
+    email: 'quan.nguyen@quanlyphong.vn',
+    phone: '0908 412 319',
+    shift: 'Hành chính',
+    status: 'Đang làm việc',
+    avatar: '/src/assets/images/avatar_team_lead_1796696076650.jpg',
+    username: 'admin',
+    accountActive: true,
+  },
+  {
+    id: 'mem-2',
+    employeeCode: 'NV-002',
+    name: 'Trần Thảo Vy',
+    role: 'Chuyên viên Tài sản & Kho vật tư',
+    accessRole: 'admin',
+    unit: 'Tổ Tài sản & Kho',
+    email: 'vy.tran@quanlyphong.vn',
+    phone: '0914 275 840',
+    shift: 'Hành chính',
+    status: 'Đang làm việc',
+    avatar: '/src/assets/images/avatar_asset_manager_1796696083603.jpg',
+    accountActive: true,
+  },
+  {
+    id: 'mem-3',
+    employeeCode: 'NV-003',
+    name: 'Lê Hoàng Đức',
+    role: 'Kỹ sư Vận hành & Bảo trì',
+    accessRole: 'user',
+    unit: 'Tổ Kỹ thuật & Bảo trì',
+    email: 'duc.le@quanlyphong.vn',
+    phone: '0932 618 905',
+    shift: 'Ca sáng',
+    status: 'Đang làm việc',
+    avatar: '/src/assets/images/avatar_tech_engineer_1796696077735.jpg',
+    accountActive: true,
+  },
+  {
+    id: 'mem-4',
+    employeeCode: 'NV-004',
+    name: 'Phạm Lan Anh',
+    role: 'Điều phối Kế hoạch & Kiểm kê',
+    accessRole: 'user',
+    unit: 'Tổ Điều phối hiện trường',
+    email: 'anh.pham@quanlyphong.vn',
+    phone: '0976 534 112',
+    shift: 'Hành chính',
+    status: 'Đang công tác',
+    avatar: '/src/assets/images/avatar_ops_coordinator_1796696077830.jpg',
+    accountActive: true,
+  },
+  {
+    id: 'mem-5',
+    employeeCode: 'NV-005',
+    name: 'Đỗ Quốc Bảo',
+    role: 'Nhân viên Thủ kho vật tư',
+    accessRole: 'user',
+    unit: 'Tổ Tài sản & Kho',
+    email: 'bao.do@quanlyphong.vn',
+    phone: '0945 802 196',
+    shift: 'Ca chiều',
+    status: 'Đang làm việc',
+    accountActive: true,
+  },
+  {
+    id: 'mem-6',
+    employeeCode: 'NV-006',
+    name: 'Vũ Hải Nam',
+    role: 'Kỹ thuật viên Hạ tầng điện',
+    accessRole: 'user',
+    unit: 'Tổ Kỹ thuật & Bảo trì',
+    email: 'nam.vu@quanlyphong.vn',
+    phone: '0983 149 770',
+    shift: 'Trực luân phiên',
+    status: 'Nghỉ phép',
+    accountActive: true,
+  },
+];
+
+const DATA_DIR = path.resolve(process.cwd(), '.data');
+const STORE_PATH = path.resolve(DATA_DIR, 'auth-store.json');
+const SESSION_SECRET =
+  (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim()) ||
+  crypto.randomBytes(32).toString('hex');
+const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
+const revokedTokenIds = new Set<string>();
+
+function getEnvAdminPassword(): string {
+  return (process.env.ADMIN_PASSWORD ?? '').trim();
+}
+
+function hashPassword(password: string): { salt: string; hash: string } {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return { salt, hash };
+}
+
+function verifyPassword(password: string, salt: string, expectedHex: string): boolean {
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(expectedHex, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function normalizeUsername(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().toLowerCase();
+}
+
+function isValidUsername(username: string): boolean {
+  return /^[a-z0-9._-]{3,32}$/.test(username);
+}
+
+function loadStore(): AuthStoreData {
+  try {
+    if (!fs.existsSync(STORE_PATH)) {
+      const initial: AuthStoreData = {
+        adminClaimed: false,
+        members: DEFAULT_MEMBERS.map((m) => ({ ...m })),
+      };
+      saveStore(initial);
+      return initial;
+    }
+    const raw = fs.readFileSync(STORE_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<AuthStoreData>;
+    if (!Array.isArray(parsed.members) || parsed.members.length === 0) {
+      return {
+        adminClaimed: Boolean(parsed.adminClaimed),
+        members: DEFAULT_MEMBERS.map((m) => ({ ...m })),
+      };
+    }
+    return {
+      adminClaimed: Boolean(parsed.adminClaimed),
+      members: parsed.members.map((m) => ({
+        ...m,
+        accessRole: m.accessRole === 'admin' ? 'admin' : 'user',
+        accountActive: m.accountActive !== false,
+      })),
+    };
+  } catch {
+    return {
+      adminClaimed: false,
+      members: DEFAULT_MEMBERS.map((m) => ({ ...m })),
+    };
+  }
+}
+
+function saveStore(store: AuthStoreData): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  }
+  fs.writeFileSync(STORE_PATH, JSON.stringify(store, null, 2), {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+}
+
+let store: AuthStoreData = loadStore();
+
+function toPublicMember(m: StoredMember): PublicMember {
+  const hasEnvAdmin = m.id === 'mem-1' && getEnvAdminPassword().length > 0;
+  return {
+    id: m.id,
+    employeeCode: m.employeeCode,
+    name: m.name,
+    role: m.role,
+    accessRole: m.accessRole,
+    unit: m.unit,
+    email: m.email,
+    phone: m.phone,
+    shift: m.shift,
+    status: m.status,
+    avatar: m.avatar,
+    username: m.username,
+    hasAccount: Boolean(m.username && (m.passwordHash || hasEnvAdmin)),
+    accountActive: m.accountActive,
+  };
+}
+
+function needsAdminSetup(): boolean {
+  if (getEnvAdminPassword().length > 0) return false;
+  if (store.adminClaimed) return false;
+  const hasAnyAdminPassword = store.members.some(
+    (m) => m.accessRole === 'admin' && Boolean(m.username && m.passwordHash)
+  );
+  return !hasAnyAdminPassword;
+}
+
+function signToken(member: StoredMember): string {
+  const payload: SessionPayload = {
+    sub: member.id,
+    role: member.accessRole,
+    jti: crypto.randomBytes(16).toString('hex'),
+    exp: Date.now() + SESSION_TTL_MS,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifyToken(token: string): SessionPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(encoded)
+    .digest('base64url');
+  if (!timingSafeStringEqual(sig, expectedSig)) return null;
+  try {
+    const payload = JSON.parse(
+      Buffer.from(encoded, 'base64url').toString('utf8')
+    ) as SessionPayload;
+    if (!payload.sub || !payload.jti || typeof payload.exp !== 'number') return null;
+    if (Date.now() > payload.exp) return null;
+    if (revokedTokenIds.has(payload.jti)) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+interface AuthedRequest extends Request {
+  authMember?: StoredMember;
+  authTokenJti?: string;
+}
+
+function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Vui lòng đăng nhập để tiếp tục.' });
+    return;
+  }
+  const token = authHeader.slice('Bearer '.length).trim();
+  const payload = verifyToken(token);
+  if (!payload) {
+    res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.' });
+    return;
+  }
+  const member = store.members.find((m) => m.id === payload.sub);
+  if (!member || !member.accountActive) {
+    res.status(401).json({ error: 'Tài khoản không tồn tại hoặc đã bị khóa.' });
+    return;
+  }
+  req.authMember = member;
+  req.authTokenJti = payload.jti;
+  next();
+}
+
+function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
+  requireAuth(req, res, () => {
+    if (req.authMember?.accessRole !== 'admin') {
+      res.status(403).json({ error: 'Chỉ Quản trị viên (Admin) mới có quyền thực hiện thao tác này.' });
+      return;
+    }
+    next();
+  });
+}
+
+function sanitizeAvatarUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const val = raw.trim();
+  if (val.startsWith('/') || val.startsWith('https://') || val.startsWith('http://')) {
+    return val;
+  }
+  return undefined;
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+
+  // --- Auth Endpoints ---
+  app.get('/api/auth/status', (_req, res) => {
+    const primaryAdmin = store.members.find((m) => m.accessRole === 'admin') ?? store.members[0];
+    res.json({
+      needsAdminSetup: needsAdminSetup(),
+      envAdminConfigured: getEnvAdminPassword().length > 0,
+      defaultAdminUsername: primaryAdmin?.username || 'admin',
+      defaultAdminName: primaryAdmin?.name || 'Quản trị viên',
+    });
+  });
+
+  app.post('/api/auth/setup-admin', (req, res) => {
+    if (!needsAdminSetup()) {
+      res.status(409).json({
+        error: 'Tài khoản Quản trị viên đã được thiết lập. Vui lòng đăng nhập.',
+      });
+      return;
+    }
+
+    const username = normalizeUsername(req.body?.username || 'admin');
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const adminName =
+      typeof req.body?.name === 'string' && req.body.name.trim()
+        ? req.body.name.trim().slice(0, 80)
+        : undefined;
+
+    if (!isValidUsername(username)) {
+      res.status(400).json({
+        error: 'Tên đăng nhập dài 3–32 ký tự, chỉ gồm chữ thường, số, dấu chấm, gạch dưới hoặc gạch ngang.',
+      });
+      return;
+    }
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Mật khẩu phải từ 6 ký tự trở lên.' });
+      return;
+    }
+
+    const primaryAdmin = store.members.find((m) => m.accessRole === 'admin') ?? store.members[0];
+    const { salt, hash } = hashPassword(password);
+    primaryAdmin.username = username;
+    primaryAdmin.passwordSalt = salt;
+    primaryAdmin.passwordHash = hash;
+    primaryAdmin.accountActive = true;
+    primaryAdmin.accessRole = 'admin';
+    if (adminName) {
+      primaryAdmin.name = adminName;
+    }
+    store.adminClaimed = true;
+    saveStore(store);
+
+    const token = signToken(primaryAdmin);
+    res.status(201).json({
+      token,
+      user: toPublicMember(primaryAdmin),
+      members: store.members.map(toPublicMember),
+    });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    if (needsAdminSetup()) {
+      res.status(409).json({
+        error: 'Hệ thống chưa thiết lập mật khẩu Quản trị viên ban đầu.',
+        needsAdminSetup: true,
+      });
+      return;
+    }
+
+    const identifier = normalizeUsername(req.body?.username);
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!identifier || !password) {
+      res.status(400).json({ error: 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.' });
+      return;
+    }
+
+    const member = store.members.find(
+      (m) =>
+        (m.username && m.username.toLowerCase() === identifier) ||
+        m.employeeCode.toLowerCase() === identifier
+    );
+
+    if (!member || !member.username) {
+      res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không đúng.' });
+      return;
+    }
+
+    if (!member.accountActive) {
+      res.status(403).json({ error: 'Tài khoản này đang bị tạm khóa. Vui lòng liên hệ Admin.' });
+      return;
+    }
+
+    const envAdminPwd = getEnvAdminPassword();
+    let valid = false;
+    if (member.id === 'mem-1' && envAdminPwd.length > 0) {
+      valid = timingSafeStringEqual(password, envAdminPwd);
+    } else if (member.passwordSalt && member.passwordHash) {
+      valid = verifyPassword(password, member.passwordSalt, member.passwordHash);
+    }
+
+    if (!valid) {
+      res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không đúng.' });
+      return;
+    }
+
+    const token = signToken(member);
+    res.json({
+      token,
+      user: toPublicMember(member),
+      members: store.members.map(toPublicMember),
+    });
+  });
+
+  app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
+    res.json({
+      user: toPublicMember(req.authMember!),
+      members: store.members.map(toPublicMember),
+    });
+  });
+
+  app.post('/api/auth/logout', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authTokenJti) {
+      revokedTokenIds.add(req.authTokenJti);
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/change-password', requireAuth, (req: AuthedRequest, res) => {
+    const currentPassword =
+      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      res.status(400).json({ error: 'Mật khẩu mới phải từ 6 ký tự trở lên.' });
+      return;
+    }
+
+    const member = req.authMember!;
+    const envAdminPwd = getEnvAdminPassword();
+    if (member.id === 'mem-1' && envAdminPwd.length > 0) {
+      res.status(400).json({
+        error: 'Mật khẩu Admin đang được quản lý qua biến môi trường ADMIN_PASSWORD.',
+      });
+      return;
+    }
+
+    if (
+      !member.passwordSalt ||
+      !member.passwordHash ||
+      !verifyPassword(currentPassword, member.passwordSalt, member.passwordHash)
+    ) {
+      res.status(401).json({ error: 'Mật khẩu hiện tại không chính xác.' });
+      return;
+    }
+
+    const { salt, hash } = hashPassword(newPassword);
+    member.passwordSalt = salt;
+    member.passwordHash = hash;
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
+  // --- Member & Employee Account Management Endpoints ---
+  app.get('/api/members', requireAuth, (_req, res) => {
+    res.json({ members: store.members.map(toPublicMember) });
+  });
+
+  app.post('/api/members', requireAdmin, (req, res) => {
+    const employeeCode =
+      typeof req.body?.employeeCode === 'string' ? req.body.employeeCode.trim().slice(0, 32) : '';
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 80) : '';
+    const role =
+      typeof req.body?.role === 'string' && req.body.role.trim()
+        ? req.body.role.trim().slice(0, 80)
+        : 'Nhân viên phòng';
+    const accessRole: MemberAccessRole = req.body?.accessRole === 'admin' ? 'admin' : 'user';
+    const unit =
+      typeof req.body?.unit === 'string' && req.body.unit.trim()
+        ? req.body.unit.trim().slice(0, 80)
+        : 'Tổ Kỹ thuật & Bảo trì';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().slice(0, 120) : '';
+    const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim().slice(0, 32) : '';
+    const shift: MemberShift = VALID_SHIFTS.includes(req.body?.shift)
+      ? req.body.shift
+      : 'Hành chính';
+    const status: MemberStatus = VALID_STATUSES.includes(req.body?.status)
+      ? req.body.status
+      : 'Đang làm việc';
+    const username = normalizeUsername(req.body?.username);
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!employeeCode || !name) {
+      res.status(400).json({ error: 'Vui lòng nhập đầy đủ Mã nhân viên và Họ tên.' });
+      return;
+    }
+
+    if (store.members.some((m) => m.employeeCode.toLowerCase() === employeeCode.toLowerCase())) {
+      res.status(409).json({ error: `Mã nhân viên "${employeeCode}" đã tồn tại.` });
+      return;
+    }
+
+    let passwordSalt: string | undefined;
+    let passwordHash: string | undefined;
+    let assignedUsername: string | undefined;
+
+    if (username || password) {
+      if (!isValidUsername(username)) {
+        res.status(400).json({
+          error: 'Tên đăng nhập dài 3–32 ký tự (chữ thường, số, ., _, -).',
+        });
+        return;
+      }
+      if (password.length < 6 || password.length > 128) {
+        res.status(400).json({ error: 'Mật khẩu tài khoản phải từ 6 ký tự trở lên.' });
+        return;
+      }
+      if (store.members.some((m) => m.username?.toLowerCase() === username)) {
+        res.status(409).json({ error: `Tên đăng nhập "${username}" đã được sử dụng.` });
+        return;
+      }
+      const hashed = hashPassword(password);
+      passwordSalt = hashed.salt;
+      passwordHash = hashed.hash;
+      assignedUsername = username;
+    }
+
+    const newMember: StoredMember = {
+      id: `mem-${crypto.randomBytes(4).toString('hex')}`,
+      employeeCode,
+      name,
+      role,
+      accessRole,
+      unit,
+      email,
+      phone,
+      shift,
+      status,
+      avatar: sanitizeAvatarUrl(req.body?.avatar),
+      username: assignedUsername,
+      passwordSalt,
+      passwordHash,
+      accountActive: true,
+    };
+
+    store.members.unshift(newMember);
+    saveStore(store);
+
+    res.status(201).json({
+      member: toPublicMember(newMember),
+      members: store.members.map(toPublicMember),
+    });
+  });
+
+  app.put('/api/members/:id', requireAdmin, (req: AuthedRequest, res) => {
+    const id = req.params.id;
+    const target = store.members.find((m) => m.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'Không tìm thấy nhân viên.' });
+      return;
+    }
+
+    const employeeCode =
+      typeof req.body?.employeeCode === 'string' ? req.body.employeeCode.trim().slice(0, 32) : target.employeeCode;
+    const name =
+      typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 80) : target.name;
+    const nextRole: MemberAccessRole = req.body?.accessRole === 'admin' ? 'admin' : 'user';
+
+    if (!employeeCode || !name) {
+      res.status(400).json({ error: 'Mã nhân viên và Họ tên không được để trống.' });
+      return;
+    }
+
+    if (
+      store.members.some(
+        (m) => m.id !== id && m.employeeCode.toLowerCase() === employeeCode.toLowerCase()
+      )
+    ) {
+      res.status(409).json({ error: `Mã nhân viên "${employeeCode}" đã tồn tại.` });
+      return;
+    }
+
+    // Prevent demoting the last active Admin
+    if (target.accessRole === 'admin' && nextRole !== 'admin') {
+      const otherAdmins = store.members.filter(
+        (m) => m.id !== id && m.accessRole === 'admin' && m.accountActive
+      );
+      if (otherAdmins.length === 0) {
+        res.status(400).json({ error: 'Không thể hạ quyền Quản trị viên duy nhất của hệ thống.' });
+        return;
+      }
+    }
+
+    target.employeeCode = employeeCode;
+    target.name = name;
+    target.role =
+      typeof req.body?.role === 'string' && req.body.role.trim()
+        ? req.body.role.trim().slice(0, 80)
+        : target.role;
+    target.accessRole = nextRole;
+    target.unit =
+      typeof req.body?.unit === 'string' && req.body.unit.trim()
+        ? req.body.unit.trim().slice(0, 80)
+        : target.unit;
+    target.email =
+      typeof req.body?.email === 'string' ? req.body.email.trim().slice(0, 120) : target.email;
+    target.phone =
+      typeof req.body?.phone === 'string' ? req.body.phone.trim().slice(0, 32) : target.phone;
+    if (VALID_SHIFTS.includes(req.body?.shift)) target.shift = req.body.shift;
+    if (VALID_STATUSES.includes(req.body?.status)) target.status = req.body.status;
+
+    saveStore(store);
+
+    res.json({
+      member: toPublicMember(target),
+      members: store.members.map(toPublicMember),
+    });
+  });
+
+  app.post('/api/members/:id/account', requireAdmin, (req: AuthedRequest, res) => {
+    const id = req.params.id;
+    const target = store.members.find((m) => m.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'Không tìm thấy nhân viên.' });
+      return;
+    }
+
+    const username = normalizeUsername(req.body?.username ?? target.username);
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const hasActiveFlag = typeof req.body?.accountActive === 'boolean';
+
+    if (username && !isValidUsername(username)) {
+      res.status(400).json({
+        error: 'Tên đăng nhập dài 3–32 ký tự (chữ thường, số, ., _, -).',
+      });
+      return;
+    }
+
+    if (
+      username &&
+      store.members.some((m) => m.id !== id && m.username?.toLowerCase() === username)
+    ) {
+      res.status(409).json({ error: `Tên đăng nhập "${username}" đã được nhân viên khác sử dụng.` });
+      return;
+    }
+
+    if (hasActiveFlag && req.body.accountActive === false) {
+      if (target.id === req.authMember?.id) {
+        res.status(400).json({ error: 'Không thể tự khóa tài khoản đang đăng nhập.' });
+        return;
+      }
+      if (target.accessRole === 'admin') {
+        const otherActiveAdmins = store.members.filter(
+          (m) => m.id !== id && m.accessRole === 'admin' && m.accountActive
+        );
+        if (otherActiveAdmins.length === 0) {
+          res.status(400).json({ error: 'Không thể khóa Quản trị viên duy nhất.' });
+          return;
+        }
+      }
+    }
+
+    if (password) {
+      if (password.length < 6 || password.length > 128) {
+        res.status(400).json({ error: 'Mật khẩu phải từ 6 ký tự trở lên.' });
+        return;
+      }
+      if (!username) {
+        res.status(400).json({ error: 'Vui lòng nhập tên đăng nhập khi cấp mật khẩu.' });
+        return;
+      }
+      const hashed = hashPassword(password);
+      target.username = username;
+      target.passwordSalt = hashed.salt;
+      target.passwordHash = hashed.hash;
+      target.accountActive = true;
+    } else if (username) {
+      target.username = username;
+    }
+
+    if (hasActiveFlag) {
+      target.accountActive = req.body.accountActive;
+    }
+
+    saveStore(store);
+
+    res.json({
+      member: toPublicMember(target),
+      members: store.members.map(toPublicMember),
+    });
+  });
+
+  app.delete('/api/members/:id', requireAdmin, (req: AuthedRequest, res) => {
+    const id = req.params.id;
+    const target = store.members.find((m) => m.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'Không tìm thấy nhân viên.' });
+      return;
+    }
+    if (target.id === req.authMember?.id) {
+      res.status(400).json({ error: 'Không thể xóa tài khoản đang đăng nhập.' });
+      return;
+    }
+    if (target.accessRole === 'admin') {
+      const otherAdmins = store.members.filter(
+        (m) => m.id !== id && m.accessRole === 'admin' && m.accountActive
+      );
+      if (otherAdmins.length === 0) {
+        res.status(400).json({ error: 'Phải giữ lại ít nhất 1 Quản trị viên (Admin).' });
+        return;
+      }
+    }
+
+    store.members = store.members.filter((m) => m.id !== id);
+    saveStore(store);
+
+    res.json({
+      deletedId: id,
+      members: store.members.map(toPublicMember),
+    });
+  });
+
+  // --- Frontend Serving (Vite Middleware in dev, static dist in prod) ---
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.resolve(distDir, 'index.html'));
+    });
+  }
+
+  const PORT = Number(process.env.PORT) || 3000;
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Quản lý phòng server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

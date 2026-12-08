@@ -1,0 +1,172 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Default: Blue Primary (Xanh chuẩn) */
+:root,
+[data-season="blue"] {
+  --brand-primary: #1d4ed8;
+  --brand-primary-hover: #1e40af;
+  --brand-accent: #2563eb;
+  --brand-soft: #eff6ff;
+  --brand-soft-hover: #dbeafe;
+  --brand-border: #bfdbfe;
+  --brand-text: #1d4ed8;
+  --canvas-bg: #f3f7fc;
+  --sidebar-bg: #ffffff;
+  --header-bg: #ffffff;
+  --banner-from: #1e40af;
+  --banner-to: #2563eb;
+}
+
+/* Mùa Xuân — Xanh ngọc lộc biếc */
+[data-season="spring"] {
+  --brand-primary: #0d9488;
+  --brand-primary-hover: #0f766e;
+  --brand-accent: #14b8a6;
+  --brand-soft: #f0fdfa;
+  --brand-soft-hover: #ccfbf1;
+  --brand-border: #99f6e4;
+  --brand-text: #0f766e;
+  --canvas-bg: #f2faf8;
+  --sidebar-bg: #ffffff;
+  --header-bg: #ffffff;
+  --banner-from: #0f766e;
+  --banner-to: #0d9488;
+}
+
+/* Mùa Hạ — Xanh đại dương sáng */
+[data-season="summer"] {
+  --brand-primary: #0284c7;
+  --brand-primary-hover: #0369a1;
+  --brand-accent: #0ea5e9;
+  --brand-soft: #e0f2fe;
+  --brand-soft-hover: #bae6fd;
+  --brand-border: #7dd3fc;
+  --brand-text: #0369a1;
+  --canvas-bg: #f0f8ff;
+  --sidebar-bg: #ffffff;
+  --header-bg: #ffffff;
+  --banner-from: #0369a1;
+  --banner-to: #0284c7;
+}
+
+/* Mùa Thu — Xanh lam trầm & điểm nhấn thu */
+[data-season="autumn"] {
+  --brand-primary: #1e40af;
+  --brand-primary-hover: #1e3a8a;
+  --brand-accent: #d97706;
+  --brand-soft: #eff6ff;
+  --brand-soft-hover: #dbeafe;
+  --brand-border: #bfdbfe;
+  --brand-text: #1e3a8a;
+  --canvas-bg: #f7f6f2;
+  --sidebar-bg: #ffffff;
+  --header-bg: #ffffff;
+  --banner-from: #1e3a8a;
+  --banner-to: #b45309;
+}
+
+/* Mùa Đông — Xanh băng giá & xanh navy */
+[data-season="winter"] {
+  --brand-primary: #1e3a8a;
+  --brand-primary-hover: #172554;
+  --brand-accent: #3b82f6;
+  --brand-soft: #eef2ff;
+  --brand-soft-hover: #e0e7ff;
+  --brand-border: #c7d2fe;
+  --brand-text: #1e3a8a;
+  --canvas-bg: #f1f5fb;
+  --sidebar-bg: #ffffff;
+  --header-bg: #ffffff;
+  --banner-from: #0f172a;
+  --banner-to: #1e3a8a;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: #0f172a;
+    background-color: var(--canvas-bg);
+    transition: background-color 180ms ease;
+  }
+
+  h1, h2, h3, h4 {
+    text-wrap: balance;
+  }
+
+  button:not(:disabled),
+  select:not(:disabled),
+  a {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--brand-primary);
+    outline-offset: 2px;
+  }
+}
+
+/* Semantic Theme Utilities */
+.bg-canvas {
+  background-color: var(--canvas-bg);
+}
+
+.bg-brand {
+  background-color: var(--brand-primary);
+}
+
+.hover\:bg-brand-hover:hover {
+  background-color: var(--brand-primary-hover);
+}
+
+.bg-brand-soft {
+  background-color: var(--brand-soft);
+}
+
+.hover\:bg-brand-soft-hover:hover {
+  background-color: var(--brand-soft-hover);
+}
+
+.text-brand {
+  color: var(--brand-text);
+}
+
+.hover\:text-brand:hover {
+  color: var(--brand-text);
+}
+
+.border-brand {
+  border-color: var(--brand-border);
+}
+
+.border-brand-solid {
+  border-color: var(--brand-primary);
+}
+
+.focus\:border-brand:focus {
+  border-color: var(--brand-primary);
+}
+
+.ring-brand {
+  --tw-ring-color: var(--brand-primary);
+}
+
+.bg-brand-banner {
+  background-image: linear-gradient(120deg, var(--banner-from), var(--banner-to));
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
