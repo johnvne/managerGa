@@ -71,85 +71,16 @@ const VALID_STATUSES: readonly MemberStatus[] = [
 const DEFAULT_MEMBERS: StoredMember[] = [
   {
     id: 'mem-1',
-    employeeCode: 'NV-001',
-    name: 'Nguyễn Minh Quân',
-    role: 'Trưởng phòng Quản lý',
+    employeeCode: 'ADMIN-01',
+    name: 'Quản trị viên',
+    role: 'Quản trị hệ thống',
     accessRole: 'admin',
     unit: 'Ban điều hành',
-    email: 'quan.nguyen@quanlyphong.vn',
-    phone: '0908 412 319',
+    email: 'admin@quanlyphong.vn',
+    phone: '',
     shift: 'Hành chính',
     status: 'Đang làm việc',
-    avatar: '/src/assets/images/avatar_team_lead_1796696076650.jpg',
     username: 'admin',
-    accountActive: true,
-  },
-  {
-    id: 'mem-2',
-    employeeCode: 'NV-002',
-    name: 'Trần Thảo Vy',
-    role: 'Chuyên viên Tài sản & Kho vật tư',
-    accessRole: 'admin',
-    unit: 'Tổ Tài sản & Kho',
-    email: 'vy.tran@quanlyphong.vn',
-    phone: '0914 275 840',
-    shift: 'Hành chính',
-    status: 'Đang làm việc',
-    avatar: '/src/assets/images/avatar_asset_manager_1796696083603.jpg',
-    accountActive: true,
-  },
-  {
-    id: 'mem-3',
-    employeeCode: 'NV-003',
-    name: 'Lê Hoàng Đức',
-    role: 'Kỹ sư Vận hành & Bảo trì',
-    accessRole: 'user',
-    unit: 'Tổ Kỹ thuật & Bảo trì',
-    email: 'duc.le@quanlyphong.vn',
-    phone: '0932 618 905',
-    shift: 'Ca sáng',
-    status: 'Đang làm việc',
-    avatar: '/src/assets/images/avatar_tech_engineer_1796696077735.jpg',
-    accountActive: true,
-  },
-  {
-    id: 'mem-4',
-    employeeCode: 'NV-004',
-    name: 'Phạm Lan Anh',
-    role: 'Điều phối Kế hoạch & Kiểm kê',
-    accessRole: 'user',
-    unit: 'Tổ Điều phối hiện trường',
-    email: 'anh.pham@quanlyphong.vn',
-    phone: '0976 534 112',
-    shift: 'Hành chính',
-    status: 'Đang công tác',
-    avatar: '/src/assets/images/avatar_ops_coordinator_1796696077830.jpg',
-    accountActive: true,
-  },
-  {
-    id: 'mem-5',
-    employeeCode: 'NV-005',
-    name: 'Đỗ Quốc Bảo',
-    role: 'Nhân viên Thủ kho vật tư',
-    accessRole: 'user',
-    unit: 'Tổ Tài sản & Kho',
-    email: 'bao.do@quanlyphong.vn',
-    phone: '0945 802 196',
-    shift: 'Ca chiều',
-    status: 'Đang làm việc',
-    accountActive: true,
-  },
-  {
-    id: 'mem-6',
-    employeeCode: 'NV-006',
-    name: 'Vũ Hải Nam',
-    role: 'Kỹ thuật viên Hạ tầng điện',
-    accessRole: 'user',
-    unit: 'Tổ Kỹ thuật & Bảo trì',
-    email: 'nam.vu@quanlyphong.vn',
-    phone: '0983 149 770',
-    shift: 'Trực luân phiên',
-    status: 'Nghỉ phép',
     accountActive: true,
   },
 ];
@@ -189,14 +120,30 @@ const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 const revokedTokenIds = new Set<string>();
 
 let supabaseAdminClient: SupabaseClient | null | undefined;
-function getSupabaseAdmin(): SupabaseClient | null {
-  if (supabaseAdminClient !== undefined) return supabaseAdminClient;
-  const url = (
+function getSupabaseUrl(): string {
+  return (
     process.env.SUPABASE_URL ||
     process.env.NEXT_PUBLIC_SUPABASE_URL ||
     process.env.VITE_SUPABASE_URL ||
     ''
   ).trim();
+}
+
+function getSupabasePublicKey(): string {
+  return (
+    process.env.SUPABASE_PUBLISHABLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+}
+
+function getSupabaseAdmin(): SupabaseClient | null {
+  if (supabaseAdminClient !== undefined) return supabaseAdminClient;
+  const url = getSupabaseUrl();
   const serviceKey = getServerSupabaseKey();
   if (url.startsWith('http') && serviceKey) {
     supabaseAdminClient = createClient(url, serviceKey, {
@@ -206,6 +153,23 @@ function getSupabaseAdmin(): SupabaseClient | null {
     supabaseAdminClient = null;
   }
   return supabaseAdminClient;
+}
+
+let supabaseTeamClient: SupabaseClient | null | undefined;
+function getSupabaseTeamClient(): SupabaseClient | null {
+  const admin = getSupabaseAdmin();
+  if (admin) return admin;
+  if (supabaseTeamClient !== undefined) return supabaseTeamClient;
+  const url = getSupabaseUrl();
+  const pubKey = getSupabasePublicKey();
+  if (url.startsWith('http') && pubKey) {
+    supabaseTeamClient = createClient(url, pubKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+  } else {
+    supabaseTeamClient = null;
+  }
+  return supabaseTeamClient;
 }
 
 function getEnvAdminPassword(): string {
@@ -308,39 +272,133 @@ function writeStoreToFile(data: AuthStoreData): void {
 
 let store: AuthStoreData = readStoreFromFile();
 let lastRemoteSyncAt = 0;
-const REMOTE_SYNC_TTL_MS = 10_000;
+const REMOTE_SYNC_TTL_MS = 5_000;
+
+interface SupabaseTeamRow {
+  id: string;
+  employee_code: string;
+  name: string;
+  role?: string | null;
+  access_role?: string | null;
+  unit?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  shift?: string | null;
+  status?: string | null;
+  avatar?: string | null;
+}
+
+async function upsertMemberToSupabaseTeam(m: StoredMember): Promise<void> {
+  const client = getSupabaseTeamClient();
+  if (!client) return;
+  try {
+    await client.from('team_members').upsert({
+      id: m.id,
+      employee_code: m.employeeCode,
+      name: m.name,
+      role: m.role,
+      access_role: m.accessRole,
+      unit: m.unit,
+      email: m.email,
+      phone: m.phone,
+      shift: m.shift,
+      status: m.status,
+      avatar: m.avatar ?? null,
+    });
+  } catch {
+    // Non-blocking fallback
+  }
+}
+
+async function deleteMemberFromSupabaseTeam(id: string): Promise<void> {
+  const client = getSupabaseTeamClient();
+  if (!client) return;
+  try {
+    await client.from('team_members').delete().eq('id', id);
+  } catch {
+    // Non-blocking fallback
+  }
+}
 
 async function ensureStoreLoaded(force = false): Promise<AuthStoreData> {
   const adminDb = getSupabaseAdmin();
-  if (!adminDb) return store;
+  const teamDb = getSupabaseTeamClient();
+  if (!adminDb && !teamDb) return store;
+
   const now = Date.now();
   if (!force && now - lastRemoteSyncAt < REMOTE_SYNC_TTL_MS) {
     return store;
   }
-  try {
-    const { data, error } = await adminDb
-      .from('app_auth_store')
-      .select('payload')
-      .eq('id', 'primary')
-      .maybeSingle();
 
-    if (!error) {
-      if (data?.payload) {
+  // 1. Load saved credentials & adminClaimed from server-only app_auth_store when configured
+  if (adminDb) {
+    try {
+      const { data, error } = await adminDb
+        .from('app_auth_store')
+        .select('payload')
+        .eq('id', 'primary')
+        .maybeSingle();
+
+      if (!error && data?.payload) {
         store = normalizeStore(data.payload as Partial<AuthStoreData>);
-        writeStoreToFile(store);
-      } else if (store.adminClaimed) {
-        // First time connecting to empty app_auth_store: migrate existing claimed accounts up
-        await adminDb.from('app_auth_store').upsert({
-          id: 'primary',
-          payload: store,
-          updated_at: new Date().toISOString(),
-        });
       }
-      lastRemoteSyncAt = now;
+    } catch {
+      // Table optional; continue with current store
     }
-  } catch {
-    // Gracefully stay on local/tmp/in-memory store if table is not yet created
   }
+
+  // 2. Always synchronize member list strictly from real public.team_members in Supabase
+  if (teamDb) {
+    try {
+      const { data: rows, error } = await teamDb
+        .from('team_members')
+        .select('*');
+
+      if (!error && Array.isArray(rows)) {
+        const dbRows = rows as SupabaseTeamRow[];
+        if (dbRows.length > 0) {
+          const prevById = new Map(store.members.map((m) => [m.id, m]));
+          const prevByCode = new Map(
+            store.members.map((m) => [m.employeeCode.toLowerCase(), m])
+          );
+
+          store.members = dbRows.map((r) => {
+            const existing =
+              prevById.get(r.id) ??
+              prevByCode.get((r.employee_code || '').toLowerCase());
+            const shiftVal = VALID_SHIFTS.includes(r.shift as MemberShift)
+              ? (r.shift as MemberShift)
+              : 'Hành chính';
+            const statusVal = VALID_STATUSES.includes(r.status as MemberStatus)
+              ? (r.status as MemberStatus)
+              : 'Đang làm việc';
+            return {
+              id: r.id,
+              employeeCode: r.employee_code,
+              name: r.name,
+              role: r.role ?? '',
+              accessRole: r.access_role === 'admin' ? 'admin' : 'user',
+              unit: r.unit ?? '',
+              email: r.email ?? '',
+              phone: r.phone ?? '',
+              shift: shiftVal,
+              status: statusVal,
+              avatar: r.avatar ?? undefined,
+              username: existing?.username,
+              passwordSalt: existing?.passwordSalt,
+              passwordHash: existing?.passwordHash,
+              accountActive: existing ? existing.accountActive !== false : true,
+            };
+          });
+        }
+      }
+    } catch {
+      // Keep current store if Supabase is temporarily unreachable
+    }
+  }
+
+  writeStoreToFile(store);
+  lastRemoteSyncAt = now;
   return store;
 }
 
@@ -364,11 +422,21 @@ async function persistStore(nextStore: AuthStoreData): Promise<void> {
   }
 }
 
+function getPrimaryAdminId(currentStore: AuthStoreData): string | undefined {
+  return (
+    currentStore.members.find((m) => m.accessRole === 'admin')?.id ??
+    currentStore.members[0]?.id
+  );
+}
+
 function toPublicMember(
   m: StoredMember,
   viewer?: { id: string; accessRole: MemberAccessRole }
 ): PublicMember {
-  const hasEnvAdmin = m.id === 'mem-1' && getEnvAdminPassword().length > 0;
+  const primaryAdminId = getPrimaryAdminId(store);
+  const hasEnvAdmin =
+    getEnvAdminPassword().length > 0 &&
+    (m.id === 'mem-1' || m.id === primaryAdminId);
   const canSeeAccountMeta =
     !viewer || viewer.accessRole === 'admin' || viewer.id === m.id;
   return {
@@ -383,9 +451,9 @@ function toPublicMember(
     shift: m.shift,
     status: m.status,
     avatar: m.avatar,
-    username: canSeeAccountMeta ? m.username : undefined,
+    username: canSeeAccountMeta ? m.username || (hasEnvAdmin ? 'admin' : undefined) : undefined,
     hasAccount: canSeeAccountMeta
-      ? Boolean(m.username && (m.passwordHash || hasEnvAdmin))
+      ? Boolean((m.username && m.passwordHash) || hasEnvAdmin)
       : false,
     accountActive: m.accountActive,
   };
@@ -597,6 +665,7 @@ export function createApiApp(): express.Express {
     }
 
     const envAdminPwd = getEnvAdminPassword();
+    const primaryAdminId = getPrimaryAdminId(currentStore);
     let member = currentStore.members.find(
       (m) =>
         (m.username && m.username.toLowerCase() === identifier) ||
@@ -605,10 +674,17 @@ export function createApiApp(): express.Express {
 
     if (!member && envAdminPwd.length > 0 && identifier === 'admin') {
       member =
-        currentStore.members.find((m) => m.accessRole === 'admin') ?? currentStore.members[0];
+        currentStore.members.find((m) => m.id === primaryAdminId) ??
+        currentStore.members.find((m) => m.accessRole === 'admin') ??
+        currentStore.members[0];
     }
 
-    if (!member || (!member.username && !(envAdminPwd.length > 0 && identifier === 'admin'))) {
+    const isPrimaryEnvAdmin =
+      Boolean(member) &&
+      envAdminPwd.length > 0 &&
+      (member!.id === 'mem-1' || member!.id === primaryAdminId);
+
+    if (!member || (!member.username && !isPrimaryEnvAdmin)) {
       res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không đúng.' });
       return;
     }
@@ -621,11 +697,8 @@ export function createApiApp(): express.Express {
     }
 
     let valid = false;
-    if (
-      envAdminPwd.length > 0 &&
-      (member.id === 'mem-1' || (member.accessRole === 'admin' && identifier === 'admin'))
-    ) {
-      valid = timingSafeStringEqual(password, envAdminPwd);
+    if (isPrimaryEnvAdmin && timingSafeStringEqual(password, envAdminPwd)) {
+      valid = true;
     } else if (member.passwordSalt && member.passwordHash) {
       valid = verifyPassword(password, member.passwordSalt, member.passwordHash);
     }
@@ -800,6 +873,7 @@ export function createApiApp(): express.Express {
 
     store.members.unshift(newMember);
     await persistStore(store);
+    await upsertMemberToSupabaseTeam(newMember);
 
     res.status(201).json({
       member: toPublicMember(newMember, viewer),
@@ -880,6 +954,7 @@ export function createApiApp(): express.Express {
     if (VALID_STATUSES.includes(req.body?.status)) target.status = req.body.status;
 
     await persistStore(store);
+    await upsertMemberToSupabaseTeam(target);
 
     res.json({
       member: toPublicMember(target, viewer),
@@ -999,6 +1074,7 @@ export function createApiApp(): express.Express {
 
     store.members = store.members.filter((m) => m.id !== id);
     await persistStore(store);
+    await deleteMemberFromSupabaseTeam(id);
 
     res.json({
       deletedId: id,

@@ -59,14 +59,6 @@ export async function fetchWorkspaceFromSupabase(): Promise<Partial<WorkspaceSta
       return null;
     }
 
-    const totalRows =
-      (membersRes.data?.length ?? 0) +
-      (tasksRes.data?.length ?? 0) +
-      (assetsRes.data?.length ?? 0) +
-      (suppliesRes.data?.length ?? 0);
-
-    if (totalRows === 0) return null;
-
     return {
       members: (membersRes.data ?? []).map((r) => ({
         id: r.id,
