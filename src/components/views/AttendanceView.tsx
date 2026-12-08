@@ -531,7 +531,7 @@ export function AttendanceView({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Tìm nhân viên hoặc lý do..."
+                placeholder={isAdmin ? 'Tìm nhân viên hoặc lý do...' : 'Tìm loại đơn hoặc lý do của tôi...'}
                 className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-md focus:bg-white focus:border-brand focus:outline-none"
               />
             </div>
@@ -724,7 +724,7 @@ export function AttendanceView({
         <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200">
             <h2 className="text-sm font-semibold text-slate-900">
-              Bảng xếp loại chuyên cần (A / B / C) — Tháng {monthYear.month + 1}/{monthYear.year}
+              {isAdmin ? 'Bảng xếp loại chuyên cần (A / B / C)' : 'Xếp loại chuyên cần của tôi (A / B / C)'} — Tháng {monthYear.month + 1}/{monthYear.year}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Thang 12 điểm: Nghỉ từ 2 buổi/tháng (-0.5đ) · Muộn/Về sớm từ lần 3 (-0.5đ/lần) · Nghỉ
@@ -803,12 +803,12 @@ export function AttendanceView({
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Nhân viên</label>
               <select
-                value={memberId}
+                value={isAdmin ? memberId : currentUser.id}
                 disabled={!isAdmin}
                 onChange={(e) => setMemberId(e.target.value)}
                 className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-md disabled:bg-slate-50"
               >
-                {members.map((m) => (
+                {(isAdmin ? members : [currentUser]).map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name} ({m.employeeCode})
                   </option>

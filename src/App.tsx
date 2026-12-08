@@ -177,8 +177,20 @@ export default function App() {
     return data.members.find((m) => m.id === authUser.id) ?? authUser;
   }, [data.members, authUser]);
 
+  useEffect(() => {
+    if (currentUser && currentUser.accessRole !== 'admin' && activeSection === 'team') {
+      setActiveSection('overview');
+    }
+  }, [currentUser, activeSection]);
+
   const counts = useMemo(() => {
-    const incompleteTasks = data.tasks.filter((t) => t.status !== 'Hoàn thành').length;
+    const isAdminUser = currentUser?.accessRole === 'admin';
+    const visibleTasks = isAdminUser
+      ? data.tasks
+      : currentUser
+        ? data.tasks.filter((t) => t.assigneeId === currentUser.id)
+        : [];
+    const incompleteTasks = visibleTasks.filter((t) => t.status !== 'Hoàn thành').length;
     const pendingOvertime = data.overtimeRequests.filter((r) => r.status === 'Chờ duyệt').length;
     const pendingAttendance = data.attendanceRequests.filter((r) => r.status === 'Chờ duyệt').length;
     return {
@@ -186,7 +198,7 @@ export default function App() {
       pendingOvertime,
       pendingAttendance,
     };
-  }, [data]);
+  }, [data, currentUser]);
 
   function showNotice(message: string) {
     setToast(message);
@@ -311,6 +323,9 @@ export default function App() {
     subTab?: AssetSubTab,
     taskPeriod?: 'all' | TaskPeriodType
   ) {
+    if (section === 'team' && currentUser?.accessRole !== 'admin') {
+      return;
+    }
     setActiveSection(section);
     if (section === 'assets' && subTab) {
       setAssetSubTab(subTab);
@@ -604,6 +619,7 @@ export default function App() {
       <Sidebar
         activeSection={activeSection}
         onSelect={(section) => {
+          if (section === 'team' && currentUser.accessRole !== 'admin') return;
           setActiveSection(section);
           if (section === 'tasks') {
             setTaskPeriodPreset('day');
@@ -804,7 +820,7 @@ export default function App() {
             </div>
           )}
 
-          {activeSection === 'team' && (
+          {activeSection === 'team' && currentUser.accessRole === 'admin' && (
             <TeamView
               members={data.members}
               currentUser={currentUser}

@@ -78,11 +78,15 @@ export function Sidebar({
       label: 'Quản lý tài sản',
       icon: HardDrive,
     },
-    {
-      id: 'team',
-      label: 'Nhân viên',
-      icon: Users,
-    },
+    ...(isAdmin
+      ? [
+          {
+            id: 'team' as NavSection,
+            label: 'Nhân viên',
+            icon: Users,
+          },
+        ]
+      : []),
   ];
 
   const handleSelect = (id: NavSection) => {

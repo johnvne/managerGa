@@ -114,12 +114,18 @@ export function TasksView({
   const [formDueDate, setFormDueDate] = useState(today);
   const [deleteTarget, setDeleteTarget] = useState<TeamTask | null>(null);
 
+  // Non-admin users only see their own assigned tasks; Admins see all tasks
+  const scopedTasks = useMemo(
+    () => (isAdmin ? tasks : tasks.filter((t) => t.assigneeId === currentUser.id)),
+    [tasks, isAdmin, currentUser.id]
+  );
+
   // Task Detail Popup Modal (click task title)
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
 
   const detailTask = useMemo(
-    () => (detailTaskId ? tasks.find((t) => t.id === detailTaskId) ?? null : null),
-    [tasks, detailTaskId]
+    () => (detailTaskId ? scopedTasks.find((t) => t.id === detailTaskId) ?? null : null),
+    [scopedTasks, detailTaskId]
   );
 
   useEffect(() => {
@@ -131,7 +137,10 @@ export function TasksView({
 
   useEffect(() => {
     setQuickAssigneeId(currentUser.id);
-  }, [currentUser.id]);
+    if (!isAdmin) {
+      setMemberFilter('Tất cả');
+    }
+  }, [currentUser.id, isAdmin]);
 
   useEffect(() => {
     if (externalCreateTrigger > 0) {
@@ -142,25 +151,25 @@ export function TasksView({
 
   const memberMap = useMemo(() => new Map(members.map((m) => [m.id, m])), [members]);
 
-  // Period counts across all tasks
+  // Period counts across visible tasks
   const periodCounts = useMemo(() => {
     let day = 0;
     let month = 0;
     let year = 0;
-    for (const t of tasks) {
+    for (const t of scopedTasks) {
       const p = getPeriodType(t);
       if (p === 'day') day += 1;
       else if (p === 'month') month += 1;
       else year += 1;
     }
-    return { all: tasks.length, day, month, year };
-  }, [tasks]);
+    return { all: scopedTasks.length, day, month, year };
+  }, [scopedTasks]);
 
   // Scope tasks by period tab first (for KPI strip)
   const periodScopedTasks = useMemo(() => {
-    if (periodTab === 'all') return tasks;
-    return tasks.filter((t) => getPeriodType(t) === periodTab);
-  }, [tasks, periodTab]);
+    if (periodTab === 'all') return scopedTasks;
+    return scopedTasks.filter((t) => getPeriodType(t) === periodTab);
+  }, [scopedTasks, periodTab]);
 
   // KPI metrics for current period tab
   const kpiStats = useMemo(() => {
@@ -222,14 +231,15 @@ export function TasksView({
     e.preventDefault();
     const title = quickTitle.trim();
     if (!title) return;
-    const assigneeName = memberMap.get(quickAssigneeId)?.name ?? '';
+    const targetAssigneeId = isAdmin ? quickAssigneeId : currentUser.id;
+    const assigneeName = memberMap.get(targetAssigneeId)?.name ?? currentUser.name;
     const dueDate = getDefaultDueDate(quickPeriod, today);
     onSaveTask(
       {
         id: generateId('tsk'),
         title,
         description: '',
-        assigneeId: quickAssigneeId,
+        assigneeId: targetAssigneeId,
         createdById: currentUser.id,
         periodType: quickPeriod,
         priority: quickPriority,
@@ -240,7 +250,9 @@ export function TasksView({
         category: 'Vận hành nhóm',
         createdAt: today,
       },
-      `Đã tạo công việc ${PERIOD_META[quickPeriod].label.toLowerCase()} và giao cho ${assigneeName}`
+      isAdmin
+        ? `Đã tạo công việc ${PERIOD_META[quickPeriod].label.toLowerCase()} và giao cho ${assigneeName}`
+        : `Đã tạo công việc ${PERIOD_META[quickPeriod].label.toLowerCase()} của tôi`
     );
     setQuickTitle('');
   }
@@ -302,13 +314,13 @@ export function TasksView({
   function handleModalSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!formTitle.trim()) return;
-    const prev = tasks.find((t) => t.id === editingId);
+    const prev = scopedTasks.find((t) => t.id === editingId);
 
     onSaveTask({
       id: editingId ?? generateId('tsk'),
       title: formTitle.trim(),
       description: formDesc.trim(),
-      assigneeId: formAssignee,
+      assigneeId: isAdmin ? formAssignee : currentUser.id,
       createdById: prev?.createdById ?? currentUser.id,
       periodType: formPeriod,
       priority: formPriority,
@@ -363,7 +375,7 @@ export function TasksView({
     ];
     const summaryRows: (string | number)[][] = (['day', 'month', 'year'] as TaskPeriodType[]).map(
       (p) => {
-        const subset = tasks.filter((t) => getPeriodType(t) === p);
+        const subset = scopedTasks.filter((t) => getPeriodType(t) === p);
         const done = subset.filter((t) => t.status === 'Hoàn thành').length;
         const waiting = subset.filter((t) => t.status === 'Chờ xử lý').length;
         const inProgress = subset.filter((t) => t.status === 'Đang thực hiện').length;
@@ -530,7 +542,7 @@ export function TasksView({
         </button>
       </div>
 
-      {/* Quick Create & Assign Bar (Both User & Admin can create and assign to any User) */}
+      {/* Quick Create Bar */}
       <form
         onSubmit={handleQuickAdd}
         className="bg-white border border-slate-200/90 rounded-xl p-4 space-y-3"
@@ -538,10 +550,14 @@ export function TasksView({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              Tạo đầu mục công việc & chỉ định người thực hiện
+              {isAdmin
+                ? 'Tạo đầu mục công việc & chỉ định người thực hiện'
+                : 'Tạo đầu mục công việc của tôi'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              User hoặc Admin đều có thể thêm đầu việc theo ngày / tháng / năm và giao trực tiếp cho thành viên trong phòng
+              {isAdmin
+                ? 'Thêm đầu việc theo ngày / tháng / năm và giao trực tiếp cho thành viên trong phòng'
+                : 'Thêm nhanh đầu việc cá nhân theo ngày / tháng / năm'}
             </p>
           </div>
           <button
@@ -558,7 +574,9 @@ export function TasksView({
             type="text"
             value={quickTitle}
             onChange={(e) => setQuickTitle(e.target.value)}
-            placeholder="Nhập đầu mục công việc cần giao..."
+            placeholder={
+              isAdmin ? 'Nhập đầu mục công việc cần giao...' : 'Nhập đầu mục công việc của tôi...'
+            }
             className="flex-1 px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-brand focus:outline-none"
           />
 
@@ -574,18 +592,20 @@ export function TasksView({
               <option value="year">Việc năm</option>
             </select>
 
-            <select
-              value={quickAssigneeId}
-              onChange={(e) => setQuickAssigneeId(e.target.value)}
-              aria-label="Chỉ định người thực hiện"
-              className="px-2.5 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-700"
-            >
-              {members.map((m) => (
-                <option key={m.id} value={m.id}>
-                  Giao: {m.name} {m.id === currentUser.id ? '(Tôi)' : ''}
-                </option>
-              ))}
-            </select>
+            {isAdmin && (
+              <select
+                value={quickAssigneeId}
+                onChange={(e) => setQuickAssigneeId(e.target.value)}
+                aria-label="Chỉ định người thực hiện"
+                className="px-2.5 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-700"
+              >
+                {members.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    Giao: {m.name} {m.id === currentUser.id ? '(Tôi)' : ''}
+                  </option>
+                ))}
+              </select>
+            )}
 
             <select
               value={quickStatus}
@@ -614,10 +634,10 @@ export function TasksView({
             <button
               type="submit"
               disabled={!quickTitle.trim()}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-brand hover:bg-brand-hover disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-brand hover:bg-brand-hover disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>Giao việc</span>
+              <span>{isAdmin ? 'Giao việc' : 'Thêm việc'}</span>
             </button>
           </div>
         </div>
@@ -632,28 +652,34 @@ export function TasksView({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Tìm tiêu đề, mô tả, người giao, người làm..."
+              placeholder={
+                isAdmin
+                  ? 'Tìm tiêu đề, mô tả, người giao, người làm...'
+                  : 'Tìm tiêu đề hoặc mô tả công việc của tôi...'
+              }
               className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-brand focus:outline-none"
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={memberFilter}
-              onChange={(e) => setMemberFilter(e.target.value)}
-              aria-label="Lọc theo thành viên"
-              className="px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-700"
-            >
-              <option value="Tất cả">Tất cả thành viên</option>
-              <option value="__mine__">Việc giao cho tôi ({currentUser.name})</option>
-              <option value="__assigned_by_me__">Việc do tôi tạo / giao</option>
-              {members.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name} ({m.accessRole === 'admin' ? 'Admin' : 'User'})
-                </option>
-              ))}
-            </select>
-          </div>
+          {isAdmin && (
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={memberFilter}
+                onChange={(e) => setMemberFilter(e.target.value)}
+                aria-label="Lọc theo thành viên"
+                className="px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-700"
+              >
+                <option value="Tất cả">Tất cả thành viên</option>
+                <option value="__mine__">Việc giao cho tôi ({currentUser.name})</option>
+                <option value="__assigned_by_me__">Việc do tôi tạo / giao</option>
+                {members.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} ({m.accessRole === 'admin' ? 'Admin' : 'User'})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t border-slate-100">
@@ -1054,22 +1080,24 @@ export function TasksView({
                 <option value="year">Việc năm</option>
               </select>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Chỉ định người thực hiện
-              </label>
-              <select
-                value={formAssignee}
-                onChange={(e) => setFormAssignee(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
-              >
-                {members.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} ({m.employeeCode})
-                  </option>
-                ))}
-              </select>
-            </div>
+            {isAdmin && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Chỉ định người thực hiện
+                </label>
+                <select
+                  value={formAssignee}
+                  onChange={(e) => setFormAssignee(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+                >
+                  {members.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} ({m.employeeCode})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
