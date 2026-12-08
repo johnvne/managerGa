@@ -61,6 +61,7 @@ export async function fetchWorkspaceFromSupabase(): Promise<Partial<WorkspaceSta
 
     const totalRows =
       (membersRes.data?.length ?? 0) +
+      (tasksRes.data?.length ?? 0) +
       (assetsRes.data?.length ?? 0) +
       (suppliesRes.data?.length ?? 0);
 

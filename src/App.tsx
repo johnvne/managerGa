@@ -140,24 +140,20 @@ export default function App() {
     };
   }, [authReloadKey]);
 
-  // Sync non-auth workspace data from Supabase if configured
+  // Sync non-auth workspace data from Supabase if configured (database is source of truth)
   useEffect(() => {
     let active = true;
     fetchWorkspaceFromSupabase().then((remote) => {
       if (!active || !remote) return;
       setData((prev) => ({
-        assets: remote.assets?.length ? remote.assets : prev.assets,
-        supplies: remote.supplies?.length ? remote.supplies : prev.supplies,
-        movements: remote.movements?.length ? remote.movements : prev.movements,
-        maintenance: remote.maintenance?.length ? remote.maintenance : prev.maintenance,
+        assets: remote.assets ?? [],
+        supplies: remote.supplies ?? [],
+        movements: remote.movements ?? [],
+        maintenance: remote.maintenance ?? [],
         members: prev.members,
-        tasks: remote.tasks?.length ? remote.tasks : prev.tasks,
-        overtimeRequests: remote.overtimeRequests?.length
-          ? remote.overtimeRequests
-          : prev.overtimeRequests,
-        attendanceRequests: remote.attendanceRequests?.length
-          ? remote.attendanceRequests
-          : prev.attendanceRequests,
+        tasks: remote.tasks ?? [],
+        overtimeRequests: remote.overtimeRequests ?? [],
+        attendanceRequests: remote.attendanceRequests ?? [],
       }));
     });
     return () => {

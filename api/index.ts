@@ -162,17 +162,42 @@ const LOCAL_STORE_PATH = path.resolve(LOCAL_DATA_DIR, 'auth-store.json');
 const TMP_DATA_DIR = path.resolve(os.tmpdir(), 'qlp-data');
 const TMP_STORE_PATH = path.resolve(TMP_DATA_DIR, 'auth-store.json');
 
-const SESSION_SECRET =
-  (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim()) ||
-  crypto.randomBytes(32).toString('hex');
+function getServerSupabaseKey(): string {
+  return (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SECRET_KEY ||
+    ''
+  ).trim();
+}
+
+function resolveSessionSecret(): string {
+  const explicit = (process.env.SESSION_SECRET ?? '').trim();
+  if (explicit) return explicit;
+  const serviceKey = getServerSupabaseKey();
+  const envAdminPwd = (process.env.ADMIN_PASSWORD ?? '').trim();
+  if (serviceKey || envAdminPwd) {
+    return crypto
+      .createHash('sha256')
+      .update(`qlp-session-v1:${serviceKey}:${envAdminPwd}`)
+      .digest('hex');
+  }
+  return crypto.randomBytes(32).toString('hex');
+}
+
+const SESSION_SECRET = resolveSessionSecret();
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 const revokedTokenIds = new Set<string>();
 
 let supabaseAdminClient: SupabaseClient | null | undefined;
 function getSupabaseAdmin(): SupabaseClient | null {
   if (supabaseAdminClient !== undefined) return supabaseAdminClient;
-  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
-  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const url = (
+    process.env.SUPABASE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    process.env.VITE_SUPABASE_URL ||
+    ''
+  ).trim();
+  const serviceKey = getServerSupabaseKey();
   if (url.startsWith('http') && serviceKey) {
     supabaseAdminClient = createClient(url, serviceKey, {
       auth: { persistSession: false, autoRefreshToken: false },
@@ -299,9 +324,18 @@ async function ensureStoreLoaded(force = false): Promise<AuthStoreData> {
       .eq('id', 'primary')
       .maybeSingle();
 
-    if (!error && data?.payload) {
-      store = normalizeStore(data.payload as Partial<AuthStoreData>);
-      writeStoreToFile(store);
+    if (!error) {
+      if (data?.payload) {
+        store = normalizeStore(data.payload as Partial<AuthStoreData>);
+        writeStoreToFile(store);
+      } else if (store.adminClaimed) {
+        // First time connecting to empty app_auth_store: migrate existing claimed accounts up
+        await adminDb.from('app_auth_store').upsert({
+          id: 'primary',
+          payload: store,
+          updated_at: new Date().toISOString(),
+        });
+      }
       lastRemoteSyncAt = now;
     }
   } catch {
@@ -317,12 +351,14 @@ async function persistStore(nextStore: AuthStoreData): Promise<void> {
   const adminDb = getSupabaseAdmin();
   if (!adminDb) return;
   try {
-    await adminDb.from('app_auth_store').upsert({
+    const { error } = await adminDb.from('app_auth_store').upsert({
       id: 'primary',
       payload: nextStore,
       updated_at: new Date().toISOString(),
     });
-    lastRemoteSyncAt = Date.now();
+    if (!error) {
+      lastRemoteSyncAt = Date.now();
+    }
   } catch {
     // Table optional; local/tmp store already saved
   }
@@ -560,13 +596,19 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const member = currentStore.members.find(
+    const envAdminPwd = getEnvAdminPassword();
+    let member = currentStore.members.find(
       (m) =>
         (m.username && m.username.toLowerCase() === identifier) ||
         m.employeeCode.toLowerCase() === identifier
     );
 
-    if (!member || !member.username) {
+    if (!member && envAdminPwd.length > 0 && identifier === 'admin') {
+      member =
+        currentStore.members.find((m) => m.accessRole === 'admin') ?? currentStore.members[0];
+    }
+
+    if (!member || (!member.username && !(envAdminPwd.length > 0 && identifier === 'admin'))) {
       res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không đúng.' });
       return;
     }
@@ -578,9 +620,11 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const envAdminPwd = getEnvAdminPassword();
     let valid = false;
-    if (member.id === 'mem-1' && envAdminPwd.length > 0) {
+    if (
+      envAdminPwd.length > 0 &&
+      (member.id === 'mem-1' || (member.accessRole === 'admin' && identifier === 'admin'))
+    ) {
       valid = timingSafeStringEqual(password, envAdminPwd);
     } else if (member.passwordSalt && member.passwordHash) {
       valid = verifyPassword(password, member.passwordSalt, member.passwordHash);
