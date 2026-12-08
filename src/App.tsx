@@ -116,9 +116,12 @@ export default function App() {
     document.documentElement.dataset.season = 'blue';
   }, []);
 
+  const [authReloadKey, setAuthReloadKey] = useState(0);
+
   // Load initial auth status from server
   useEffect(() => {
     let active = true;
+    setAuthLoadError('');
     authApi
       .getStatus()
       .then((status) => {
@@ -135,7 +138,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [authReloadKey]);
 
   // Sync non-auth workspace data from Supabase if configured
   useEffect(() => {
@@ -571,6 +574,7 @@ export default function App() {
   }
 
   function handleDeleteTask(id: string) {
+    if (currentUser?.accessRole !== 'admin') return;
     setData((prev) => ({
       ...prev,
       tasks: prev.tasks.filter((t) => t.id !== id),
@@ -603,8 +607,17 @@ export default function App() {
     if (!authStatus) {
       return (
         <div className="min-h-screen bg-canvas flex items-center justify-center p-6">
-          <div className="bg-white border border-slate-200 rounded-xl px-6 py-5 text-sm text-slate-600">
-            {authLoadError || 'Đang kiểm tra trạng thái đăng nhập...'}
+          <div className="bg-white border border-slate-200 rounded-xl px-6 py-5 text-sm text-slate-600 max-w-md w-full text-center space-y-3">
+            <p>{authLoadError || 'Đang kiểm tra trạng thái đăng nhập...'}</p>
+            {authLoadError && (
+              <button
+                type="button"
+                onClick={() => setAuthReloadKey((k) => k + 1)}
+                className="inline-flex items-center justify-center px-4 py-2 text-xs font-semibold text-white bg-brand hover:bg-brand-hover rounded-lg transition-colors cursor-pointer"
+              >
+                Thử kết nối lại
+              </button>
+            )}
           </div>
         </div>
       );
@@ -840,6 +853,7 @@ export default function App() {
         title="Đổi mật khẩu tài khoản"
         subtitle={`${currentUser.name}${currentUser.username ? ` (@${currentUser.username})` : ''}`}
         maxWidthClass="max-w-md"
+        closeOnBackdropClick={false}
       >
         <form onSubmit={handleChangeOwnPassword} className="space-y-4">
           {pwdError && (

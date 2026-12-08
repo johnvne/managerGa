@@ -116,6 +116,7 @@ interface ModalProps {
   subtitle?: string;
   children: React.ReactNode;
   maxWidthClass?: string;
+  closeOnBackdropClick?: boolean;
 }
 
 export function Modal({
@@ -125,15 +126,23 @@ export function Modal({
   subtitle,
   children,
   maxWidthClass = 'max-w-xl',
+  closeOnBackdropClick = true,
 }: ModalProps) {
+  const onCloseRef = React.useRef(onClose);
+  const backdropMouseDownRef = React.useRef(false);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
   useEffect(() => {
     if (!open) return;
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -143,10 +152,23 @@ export function Modal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="modal-title"
-      onClick={onClose}
+      onMouseDown={(e) => {
+        backdropMouseDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const shouldClose =
+          closeOnBackdropClick &&
+          backdropMouseDownRef.current &&
+          e.target === e.currentTarget;
+        backdropMouseDownRef.current = false;
+        if (shouldClose) {
+          onCloseRef.current();
+        }
+      }}
     >
       <div
         className={`w-full ${maxWidthClass} bg-white border border-slate-200 rounded-lg shadow-xl max-h-[90vh] flex flex-col overflow-hidden`}
+        onMouseDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-slate-200">
@@ -160,7 +182,7 @@ export function Modal({
             type="button"
             onClick={onClose}
             aria-label="Đóng cửa sổ"
-            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-md transition-colors shrink-0"
+            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-md transition-colors shrink-0 cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>

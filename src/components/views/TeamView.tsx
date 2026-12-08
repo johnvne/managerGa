@@ -181,7 +181,7 @@ export function TeamView({
   function openAccountModal(m: TeamMember) {
     setAccountTarget(m);
     setAccUsername(m.username || suggestUsername(m.employeeCode, m.name));
-    setAccPassword(generateRandomPassword());
+    setAccPassword(m.hasAccount ? '' : generateRandomPassword());
     setAccError('');
   }
 
@@ -721,6 +721,7 @@ export function TeamView({
           accountTarget ? `${accountTarget.name} (${accountTarget.employeeCode})` : undefined
         }
         maxWidthClass="max-w-md"
+        closeOnBackdropClick={false}
       >
         {accountTarget && (
           <form onSubmit={handleAccountSubmit} className="space-y-4">
@@ -798,6 +799,7 @@ export function TeamView({
         title="Đã cấp tài khoản đăng nhập"
         subtitle="Gửi thông tin bên dưới cho nhân viên (mật khẩu chỉ hiển thị 1 lần để bảo mật)"
         maxWidthClass="max-w-md"
+        closeOnBackdropClick={false}
       >
         {issuedCreds && (
           <div className="space-y-4">

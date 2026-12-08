@@ -183,3 +183,13 @@ create policy "Allow authenticated read/write assets" on public.assets for all u
 create policy "Allow authenticated read/write supplies" on public.supplies for all using (true) with check (true);
 create policy "Allow authenticated read/write stock_movements" on public.stock_movements for all using (true) with check (true);
 create policy "Allow authenticated read/write maintenance_records" on public.maintenance_records for all using (true) with check (true);
+
+-- 9. Kho lưu trữ tài khoản đăng nhập phía máy chủ (chỉ server dùng SUPABASE_SERVICE_ROLE_KEY truy cập, chặn hoàn toàn trình duyệt)
+create table if not exists public.app_auth_store (
+  id text primary key,
+  payload jsonb not null,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.app_auth_store enable row level security;
+

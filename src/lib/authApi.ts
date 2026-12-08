@@ -61,14 +61,28 @@ async function apiJson<T>(
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
-  const res = await fetch(url, {
-    ...options,
-    headers: {
-      ...headers,
-      ...(options.headers as Record<string, string> | undefined),
-    },
-  });
-  const body = (await res.json().catch(() => ({}))) as { error?: string } & T;
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...options,
+      headers: {
+        ...headers,
+        ...(options.headers as Record<string, string> | undefined),
+      },
+    });
+  } catch {
+    throw new Error('Không thể kết nối máy chủ. Vui lòng kiểm tra kết nối mạng và thử lại.');
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('Máy chủ API chưa sẵn sàng hoặc không phản hồi đúng định dạng. Vui lòng thử lại.');
+  }
+
+  const body = (await res.json().catch(() => null)) as ({ error?: string } & T) | null;
+  if (!body) {
+    throw new Error('Dữ liệu phản hồi từ máy chủ không hợp lệ. Vui lòng thử lại.');
+  }
   if (!res.ok) {
     throw new Error(body.error || 'Không thể kết nối máy chủ. Vui lòng thử lại.');
   }

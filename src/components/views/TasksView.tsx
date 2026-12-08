@@ -9,9 +9,9 @@ import {
   Pencil,
   Play,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
-  X,
 } from 'lucide-react';
 import type {
   TaskPeriodType,
@@ -97,7 +97,7 @@ export function TasksView({
   // Filters
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<
-    'Tất cả' | 'Hoàn thành' | 'Chưa hoàn thành' | 'Chờ xử lý' | 'Đang thực hiện'
+    'Tất cả' | 'Hoàn thành' | 'Chờ xử lý' | 'Đang thực hiện'
   >('Tất cả');
   const [memberFilter, setMemberFilter] = useState<string>('Tất cả');
 
@@ -187,7 +187,6 @@ export function TasksView({
     return periodScopedTasks
       .filter((t) => {
         if (statusFilter === 'Hoàn thành' && t.status !== 'Hoàn thành') return false;
-        if (statusFilter === 'Chưa hoàn thành' && t.status === 'Hoàn thành') return false;
         if (statusFilter === 'Chờ xử lý' && t.status !== 'Chờ xử lý') return false;
         if (statusFilter === 'Đang thực hiện' && t.status !== 'Đang thực hiện') return false;
 
@@ -257,19 +256,29 @@ export function TasksView({
     setQuickTitle('');
   }
 
-  function handleTaskDecision(task: TeamTask, decision: 'Hoàn thành' | 'Chưa hoàn thành') {
+  function handleCompleteTask(task: TeamTask) {
     if (task.status === 'Hoàn thành') return;
-    const isCompleted = decision === 'Hoàn thành';
     onSaveTask(
       {
         ...task,
-        status: isCompleted ? 'Hoàn thành' : 'Đang thực hiện',
+        status: 'Hoàn thành',
         reviewStatus: 'Chưa đánh giá',
-        completedAt: isCompleted ? new Date().toISOString() : undefined,
+        completedAt: new Date().toISOString(),
       },
-      isCompleted
-        ? `Đã xác nhận hoàn thành: "${task.title}"`
-        : `Đã đánh dấu chưa hoàn thành: "${task.title}"`
+      `Đã xác nhận hoàn thành: "${task.title}"`
+    );
+  }
+
+  function handleRestartTask(task: TeamTask) {
+    if (!isAdmin) return;
+    onSaveTask(
+      {
+        ...task,
+        status: 'Đang thực hiện',
+        reviewStatus: 'Chưa đánh giá',
+        completedAt: undefined,
+      },
+      `Đã khởi động lại công việc: "${task.title}"`
     );
   }
 
@@ -507,19 +516,19 @@ export function TasksView({
 
         <button
           type="button"
-          onClick={() => setStatusFilter('Chưa hoàn thành')}
+          onClick={() => setStatusFilter('Đang thực hiện')}
           className={`text-left bg-white border rounded-xl p-4 transition-colors cursor-pointer ${
-            statusFilter === 'Chưa hoàn thành'
-              ? 'border-rose-500 ring-1 ring-rose-500/20'
+            statusFilter === 'Đang thực hiện'
+              ? 'border-brand ring-1 ring-brand/20'
               : 'border-slate-200/90 hover:border-slate-300'
           }`}
         >
-          <div className="text-xs font-medium text-slate-500">Chưa hoàn thành</div>
-          <div className="mt-2 text-2xl font-semibold text-rose-600 font-mono tabular-nums">
-            {kpiStats.incomplete} việc
+          <div className="text-xs font-medium text-slate-500">Đang thực hiện</div>
+          <div className="mt-2 text-2xl font-semibold text-brand font-mono tabular-nums">
+            {kpiStats.inProgress} việc
           </div>
           <div className="mt-1.5 text-xs text-slate-500 tabular-nums">
-            Nhấn để xem danh sách chưa hoàn thành
+            Nhấn để xem công việc đang thực hiện
           </div>
         </button>
 
@@ -532,12 +541,12 @@ export function TasksView({
               : 'border-slate-200/90 hover:border-slate-300'
           }`}
         >
-          <div className="text-xs font-medium text-slate-500">Chờ xác nhận / xử lý</div>
+          <div className="text-xs font-medium text-slate-500">Chờ xử lý</div>
           <div className="mt-2 text-2xl font-semibold text-amber-700 font-mono tabular-nums">
             {kpiStats.waiting} việc
           </div>
           <div className="mt-1.5 text-xs text-slate-500">
-            Đầu việc mới chưa đánh dấu kết quả
+            Đầu việc mới chưa bắt đầu
           </div>
         </button>
       </div>
@@ -613,8 +622,8 @@ export function TasksView({
               aria-label="Trạng thái ban đầu"
               className="px-2.5 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-700"
             >
-              <option value="Chờ xử lý">Đang chờ</option>
-              <option value="Đang thực hiện">Chưa hoàn thành</option>
+              <option value="Chờ xử lý">Chờ xử lý</option>
+              <option value="Đang thực hiện">Đang thực hiện</option>
               <option value="Hoàn thành">Hoàn thành</option>
             </select>
 
@@ -687,9 +696,9 @@ export function TasksView({
             {(
               [
                 { id: 'Tất cả', label: 'Tất cả', count: kpiStats.total },
-                { id: 'Chưa hoàn thành', label: 'Chưa hoàn thành', count: kpiStats.incomplete },
-                { id: 'Hoàn thành', label: 'Hoàn thành', count: kpiStats.completed },
                 { id: 'Chờ xử lý', label: 'Chờ xử lý', count: kpiStats.waiting },
+                { id: 'Đang thực hiện', label: 'Đang thực hiện', count: kpiStats.inProgress },
+                { id: 'Hoàn thành', label: 'Hoàn thành', count: kpiStats.completed },
               ] as const
             ).map((opt) => (
               <button
@@ -791,9 +800,9 @@ export function TasksView({
                               ? 'Hoàn thành'
                               : isWaiting
                                 ? 'Chờ xử lý'
-                                : 'Chưa hoàn thành'
+                                : 'Đang thực hiện'
                           }
-                          tone={isDone ? 'success' : isWaiting ? 'warning' : 'danger'}
+                          tone={isDone ? 'success' : isWaiting ? 'warning' : 'info'}
                         />
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
@@ -802,43 +811,44 @@ export function TasksView({
                             <>
                               <button
                                 type="button"
-                                onClick={() => handleTaskDecision(task, 'Hoàn thành')}
+                                onClick={() => handleCompleteTask(task)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded transition-colors cursor-pointer"
                               >
                                 <Check className="h-3.5 w-3.5" />
                                 <span>Hoàn thành</span>
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => handleTaskDecision(task, 'Chưa hoàn thành')}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded transition-colors cursor-pointer"
-                              >
-                                <X className="h-3.5 w-3.5" />
-                                <span>Chưa hoàn thành</span>
-                              </button>
                               {canManage && (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => openEditModal(task)}
-                                    aria-label={`Chỉnh sửa công việc ${task.title}`}
-                                    title="Chỉnh sửa"
-                                    className="p-1.5 text-slate-400 hover:text-slate-900 hover:bg-slate-100 rounded transition-colors cursor-pointer"
-                                  >
-                                    <Pencil className="h-4 w-4" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setDeleteTarget(task)}
-                                    aria-label={`Xóa công việc ${task.title}`}
-                                    title="Xóa"
-                                    className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded transition-colors cursor-pointer"
-                                  >
-                                    <Trash2 className="h-4 w-4" />
-                                  </button>
-                                </>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(task)}
+                                  aria-label={`Chỉnh sửa công việc ${task.title}`}
+                                  title="Chỉnh sửa"
+                                  className="p-1.5 text-slate-400 hover:text-slate-900 hover:bg-slate-100 rounded transition-colors cursor-pointer"
+                                >
+                                  <Pencil className="h-4 w-4" />
+                                </button>
+                              )}
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteTarget(task)}
+                                  aria-label={`Xóa công việc ${task.title}`}
+                                  title="Xóa"
+                                  className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
                               )}
                             </>
+                          ) : isAdmin ? (
+                            <button
+                              type="button"
+                              onClick={() => setDetailTaskId(task.id)}
+                              title="Nhấn để khởi động lại hoặc xóa đề mục"
+                              className="text-xs text-slate-500 hover:text-brand hover:underline transition-colors cursor-pointer"
+                            >
+                              Đã khóa
+                            </button>
                           ) : (
                             <span className="text-xs text-slate-400">Đã khóa</span>
                           )}
@@ -889,9 +899,9 @@ export function TasksView({
                         ? 'Hoàn thành'
                         : isWaiting
                           ? 'Chờ xử lý'
-                          : 'Chưa hoàn thành'
+                          : 'Đang thực hiện'
                     }
-                    tone={isDone ? 'success' : isWaiting ? 'warning' : 'danger'}
+                    tone={isDone ? 'success' : isWaiting ? 'warning' : 'info'}
                   />
                 </div>
                 <div>
@@ -977,24 +987,38 @@ export function TasksView({
                       )}
                       <button
                         type="button"
-                        onClick={() => handleTaskDecision(detailTask, 'Hoàn thành')}
+                        onClick={() => handleCompleteTask(detailTask)}
                         className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded transition-colors whitespace-nowrap cursor-pointer"
                       >
                         <Check className="h-3.5 w-3.5" />
                         <span>Hoàn thành</span>
                       </button>
+                    </>
+                  ) : isAdmin ? (
+                    <>
                       <button
                         type="button"
-                        onClick={() => handleTaskDecision(detailTask, 'Chưa hoàn thành')}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded transition-colors whitespace-nowrap cursor-pointer"
+                        onClick={() => handleRestartTask(detailTask)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-brand bg-brand-soft hover:opacity-90 rounded transition-colors whitespace-nowrap cursor-pointer"
                       >
-                        <X className="h-3.5 w-3.5" />
-                        <span>Chưa hoàn thành</span>
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>Khởi động lại</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDetailTaskId(null);
+                          setDeleteTarget(detailTask);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Xóa đề mục</span>
                       </button>
                     </>
                   ) : (
                     <span className="text-xs text-slate-400">
-                      Công việc đã hoàn thành — không thể chỉnh sửa
+                      Công việc đã hoàn thành — đã khóa thao tác
                     </span>
                   )}
                 </div>
@@ -1170,14 +1194,14 @@ export function TasksView({
         </form>
       </Modal>
 
-      {/* Delete Confirm Modal */}
+      {/* Delete Confirm Modal (Admin only) */}
       <Modal
-        open={Boolean(deleteTarget)}
+        open={isAdmin && Boolean(deleteTarget)}
         onClose={() => setDeleteTarget(null)}
         title="Xóa đầu việc"
         maxWidthClass="max-w-md"
       >
-        {deleteTarget && (
+        {isAdmin && deleteTarget && (
           <div className="space-y-4">
             <p className="text-sm text-slate-600">
               Bạn muốn xóa công việc{' '}
@@ -1187,17 +1211,18 @@ export function TasksView({
               <button
                 type="button"
                 onClick={() => setDeleteTarget(null)}
-                className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
+                className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer"
               >
                 Hủy
               </button>
               <button
                 type="button"
                 onClick={() => {
+                  if (!isAdmin) return;
                   onDeleteTask(deleteTarget.id);
                   setDeleteTarget(null);
                 }}
-                className="px-4 py-2 text-xs font-medium text-white bg-rose-600 hover:bg-rose-700 rounded-lg"
+                className="px-4 py-2 text-xs font-medium text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer"
               >
                 Xóa
               </button>
