@@ -18,6 +18,14 @@ export interface AuthSessionResponse {
   members: TeamMember[];
 }
 
+export interface AuthBootstrapResponse {
+  authenticated: boolean;
+  token?: string;
+  user?: TeamMember;
+  members?: TeamMember[];
+  status: AuthStatusResponse;
+}
+
 export interface CreateMemberPayload {
   employeeCode: string;
   name: string;
@@ -57,6 +65,7 @@ async function apiJson<T>(
 ): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
   };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
@@ -65,6 +74,7 @@ async function apiJson<T>(
   try {
     res = await fetch(url, {
       ...options,
+      credentials: 'same-origin',
       headers: {
         ...headers,
         ...(options.headers as Record<string, string> | undefined),
@@ -90,18 +100,11 @@ async function apiJson<T>(
 }
 
 export const authApi = {
+  getSession(): Promise<AuthBootstrapResponse> {
+    return apiJson<AuthBootstrapResponse>('/api/auth/session');
+  },
   getStatus(): Promise<AuthStatusResponse> {
     return apiJson<AuthStatusResponse>('/api/auth/status');
-  },
-  setupAdmin(payload: {
-    username: string;
-    password: string;
-    name?: string;
-  }): Promise<AuthSessionResponse> {
-    return apiJson<AuthSessionResponse>('/api/auth/setup-admin', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
   },
   login(username: string, password: string): Promise<AuthSessionResponse> {
     return apiJson<AuthSessionResponse>('/api/auth/login', {

@@ -6,10 +6,51 @@ import type {
   OvertimeRequest,
   StockMovement,
   Supply,
+  TaskSubtask,
   TeamMember,
   TeamTask,
   WorkspaceState,
 } from '../types/workspace';
+
+const LOCAL_SUBTASKS_KEY = 'qlp_task_subtasks_v1';
+
+function readLocalSubtasksMap(): Record<string, TaskSubtask[]> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_SUBTASKS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, TaskSubtask[]>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalSubtasks(taskId: string, subtasks?: TaskSubtask[]): void {
+  try {
+    const map = readLocalSubtasksMap();
+    if (subtasks && subtasks.length > 0) {
+      map[taskId] = subtasks;
+    } else {
+      delete map[taskId];
+    }
+    window.localStorage.setItem(LOCAL_SUBTASKS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function parseSubtasks(raw: unknown): TaskSubtask[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      id: typeof item.id === 'string' && item.id ? item.id : `sub-${Math.random().toString(36).slice(2, 8)}`,
+      title: typeof item.title === 'string' ? item.title : '',
+      completed: Boolean(item.completed),
+      completedAt: typeof item.completedAt === 'string' ? item.completedAt : undefined,
+    }))
+    .filter((item) => item.title.trim().length > 0);
+}
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const supabasePublicKey = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
@@ -36,7 +77,11 @@ export async function fetchWorkspaceFromSupabase(): Promise<Partial<WorkspaceSta
       movementsRes,
       maintenanceRes,
     ] = await Promise.all([
-      supabase.from('team_members').select('*'),
+      supabase
+        .from('team_members')
+        .select(
+          'id, employee_code, name, role, access_role, unit, email, phone, shift, status, avatar, created_at'
+        ),
       supabase.from('daily_tasks').select('*').order('work_date', { ascending: false }),
       supabase.from('overtime_requests').select('*').order('work_date', { ascending: false }),
       supabase.from('attendance_requests').select('*').order('request_date', { ascending: false }),
@@ -73,27 +118,36 @@ export async function fetchWorkspaceFromSupabase(): Promise<Partial<WorkspaceSta
         status: r.status,
         avatar: r.avatar ?? undefined,
       })),
-      tasks: (tasksRes.data ?? []).map((r) => ({
-        id: r.id,
-        title: r.title,
-        description: r.description ?? '',
-        assigneeId: r.assignee_id ?? '',
-        createdById: r.created_by_id ?? undefined,
-        periodType:
-          r.period_type === 'month' || r.period_type === 'year' ? r.period_type : 'day',
-        priority: r.priority,
-        status: r.status,
-        reviewStatus: r.review_status ?? (r.status === 'Hoàn thành' ? 'Chờ phê duyệt' : 'Chưa đánh giá'),
-        reviewRating: r.review_rating ? Number(r.review_rating) : undefined,
-        reviewNote: r.review_note ?? '',
-        reviewedById: r.reviewed_by_id ?? undefined,
-        workDate: r.work_date,
-        dueDate: r.due_date,
-        completedAt: r.completed_at ?? undefined,
-        relatedAssetCode: r.related_asset_code ?? undefined,
-        category: r.category,
-        createdAt: r.created_at?.slice(0, 10) ?? r.work_date,
-      })),
+      tasks: (tasksRes.data ?? []).map((r) => {
+        const localMap = readLocalSubtasksMap();
+        const hasRemoteSubtasksCol = Object.prototype.hasOwnProperty.call(r, 'subtasks');
+        const resolvedSubtasks = hasRemoteSubtasksCol
+          ? parseSubtasks(r.subtasks)
+          : (localMap[r.id] ?? []);
+        return {
+          id: r.id,
+          title: r.title,
+          description: r.description ?? '',
+          assigneeId: r.assignee_id ?? '',
+          createdById: r.created_by_id ?? undefined,
+          periodType:
+            r.period_type === 'month' || r.period_type === 'year' ? r.period_type : 'day',
+          priority: r.priority,
+          status: r.status,
+          reviewStatus:
+            r.review_status ?? (r.status === 'Hoàn thành' ? 'Chờ phê duyệt' : 'Chưa đánh giá'),
+          reviewRating: r.review_rating ? Number(r.review_rating) : undefined,
+          reviewNote: r.review_note ?? '',
+          reviewedById: r.reviewed_by_id ?? undefined,
+          workDate: r.work_date,
+          dueDate: r.due_date,
+          completedAt: r.completed_at ?? undefined,
+          relatedAssetCode: r.related_asset_code ?? undefined,
+          category: r.category,
+          subtasks: resolvedSubtasks,
+          createdAt: r.created_at?.slice(0, 10) ?? r.work_date,
+        };
+      }),
       overtimeRequests: (overtimeRes.data ?? []).map((r) => ({
         id: r.id,
         memberId: r.member_id,
@@ -223,8 +277,9 @@ export const supabaseSync = {
     });
   },
   upsertTask(t: TeamTask) {
+    writeLocalSubtasks(t.id, t.subtasks);
     return safeRun(async () => {
-      await supabase!.from('daily_tasks').upsert({
+      const baseRow = {
         id: t.id,
         title: t.title,
         description: t.description,
@@ -242,10 +297,26 @@ export const supabaseSync = {
         completed_at: t.completedAt ?? null,
         related_asset_code: t.relatedAssetCode ?? null,
         category: t.category,
+      };
+      const { error } = await supabase!.from('daily_tasks').upsert({
+        ...baseRow,
+        subtasks: t.subtasks ?? [],
       });
+      if (error) {
+        const msg = (error.message || '').toLowerCase();
+        if (
+          error.code === 'PGRST204' ||
+          error.code === '42703' ||
+          msg.includes('subtasks') ||
+          msg.includes('column')
+        ) {
+          await supabase!.from('daily_tasks').upsert(baseRow);
+        }
+      }
     });
   },
   deleteTask(id: string) {
+    writeLocalSubtasks(id, undefined);
     return safeRun(async () => {
       await supabase!.from('daily_tasks').delete().eq('id', id);
     });

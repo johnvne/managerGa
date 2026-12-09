@@ -24,6 +24,7 @@ export interface StoredMember {
   username?: string;
   passwordSalt?: string;
   passwordHash?: string;
+  dbPasswordValue?: string;
   accountActive: boolean;
 }
 
@@ -116,7 +117,9 @@ function resolveSessionSecret(): string {
 }
 
 const SESSION_SECRET = resolveSessionSecret();
-const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
+const SESSION_COOKIE_NAME = 'qlp_session';
 const revokedTokenIds = new Set<string>();
 
 let supabaseAdminClient: SupabaseClient | null | undefined;
@@ -189,6 +192,23 @@ function verifyPassword(password: string, salt: string, expectedHex: string): bo
   return crypto.timingSafeEqual(derived, expected);
 }
 
+function formatScryptHash(salt?: string, hash?: string): string | null {
+  if (!salt || !hash) return null;
+  return `scrypt:${salt}:${hash}`;
+}
+
+function parseScryptHash(raw?: string | null): { salt: string; hash: string } | null {
+  if (!raw || !raw.startsWith('scrypt:')) return null;
+  const parts = raw.split(':');
+  if (parts.length !== 3 || !parts[1] || !parts[2]) return null;
+  return { salt: parts[1], hash: parts[2] };
+}
+
+function isBcryptHash(raw?: string | null): boolean {
+  if (!raw) return false;
+  return raw.startsWith('$2a$') || raw.startsWith('$2b$') || raw.startsWith('$2y$');
+}
+
 function timingSafeStringEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf8');
   const bufB = Buffer.from(b, 'utf8');
@@ -246,7 +266,15 @@ function readStoreFromFile(): AuthStoreData {
   return initial;
 }
 
+function sanitizeStoreForPersistence(data: AuthStoreData): AuthStoreData {
+  return {
+    adminClaimed: data.adminClaimed,
+    members: data.members.map(({ dbPasswordValue: _transient, ...rest }) => rest),
+  };
+}
+
 function writeStoreToFile(data: AuthStoreData): void {
+  const safeData = sanitizeStoreForPersistence(data);
   const targets = IS_SERVERLESS_READONLY
     ? [{ dir: TMP_DATA_DIR, file: TMP_STORE_PATH }]
     : [
@@ -259,7 +287,7 @@ function writeStoreToFile(data: AuthStoreData): void {
       if (!fs.existsSync(target.dir)) {
         fs.mkdirSync(target.dir, { recursive: true, mode: 0o700 });
       }
-      fs.writeFileSync(target.file, JSON.stringify(data, null, 2), {
+      fs.writeFileSync(target.file, JSON.stringify(safeData, null, 2), {
         encoding: 'utf8',
         mode: 0o600,
       });
@@ -286,27 +314,87 @@ interface SupabaseTeamRow {
   shift?: string | null;
   status?: string | null;
   avatar?: string | null;
+  username?: string | null;
+  password_hash?: string | null;
+  password?: string | null;
+  account_active?: boolean | null;
 }
 
-async function upsertMemberToSupabaseTeam(m: StoredMember): Promise<void> {
+async function upsertMemberToSupabaseTeam(
+  m: StoredMember
+): Promise<{ ok: boolean; savedAuth: boolean }> {
   const client = getSupabaseTeamClient();
-  if (!client) return;
+  if (!client) return { ok: false, savedAuth: false };
+
+  const basePayload = {
+    id: m.id,
+    employee_code: m.employeeCode,
+    name: m.name,
+    role: m.role,
+    access_role: m.accessRole,
+    unit: m.unit,
+    email: m.email,
+    phone: m.phone,
+    shift: m.shift,
+    status: m.status,
+    avatar: m.avatar ?? null,
+  };
+
+  const formattedHash = formatScryptHash(m.passwordSalt, m.passwordHash);
+  const fullPayload: Record<string, unknown> = {
+    ...basePayload,
+    username: m.username ?? null,
+    account_active: m.accountActive,
+  };
+  if (formattedHash) {
+    fullPayload.password_hash = formattedHash;
+  }
+
   try {
-    await client.from('team_members').upsert({
-      id: m.id,
-      employee_code: m.employeeCode,
-      name: m.name,
-      role: m.role,
-      access_role: m.accessRole,
-      unit: m.unit,
-      email: m.email,
-      phone: m.phone,
-      shift: m.shift,
-      status: m.status,
-      avatar: m.avatar ?? null,
-    });
+    const { error } = await client.from('team_members').upsert(fullPayload);
+    if (!error) return { ok: true, savedAuth: true };
+
+    // Fallback for databases where username/password_hash columns haven't been added yet
+    const msg = (error.message || '').toLowerCase();
+    const isMissingColumn =
+      error.code === 'PGRST204' ||
+      error.code === '42703' ||
+      msg.includes('column') ||
+      msg.includes('schema cache');
+    if (isMissingColumn) {
+      const retry = await client.from('team_members').upsert(basePayload);
+      return { ok: !retry.error, savedAuth: false };
+    }
+    return { ok: false, savedAuth: false };
   } catch {
-    // Non-blocking fallback
+    return { ok: false, savedAuth: false };
+  }
+}
+
+async function updateMemberAuthInSupabaseTeam(
+  m: StoredMember
+): Promise<{ savedAuth: boolean }> {
+  const client = getSupabaseTeamClient();
+  if (!client) return { savedAuth: false };
+
+  const formattedHash = formatScryptHash(m.passwordSalt, m.passwordHash);
+  const updatePayload: Record<string, unknown> = {
+    username: m.username ?? null,
+    account_active: m.accountActive,
+  };
+  if (formattedHash) {
+    updatePayload.password_hash = formattedHash;
+  }
+
+  try {
+    const { error } = await client
+      .from('team_members')
+      .update(updatePayload)
+      .eq('id', m.id);
+    if (!error) return { savedAuth: true };
+    return { savedAuth: false };
+  } catch {
+    return { savedAuth: false };
   }
 }
 
@@ -330,70 +418,116 @@ async function ensureStoreLoaded(force = false): Promise<AuthStoreData> {
     return store;
   }
 
-  // 1. Load saved credentials & adminClaimed from server-only app_auth_store when configured
-  if (adminDb) {
-    try {
-      const { data, error } = await adminDb
-        .from('app_auth_store')
-        .select('payload')
-        .eq('id', 'primary')
-        .maybeSingle();
+  // Load app_auth_store and real public.team_members in parallel for faster cold starts
+  const [authRes, teamRes] = await Promise.all([
+    adminDb
+      ? Promise.resolve(
+          adminDb
+            .from('app_auth_store')
+            .select('payload')
+            .eq('id', 'primary')
+            .maybeSingle()
+        ).catch(() => ({ data: null, error: new Error('auth_store_unavailable') }))
+      : Promise.resolve({ data: null, error: null }),
+    teamDb
+      ? Promise.resolve(teamDb.from('team_members').select('*')).catch(() => ({
+          data: null,
+          error: new Error('team_members_unavailable'),
+        }))
+      : Promise.resolve({ data: null, error: null }),
+  ]);
 
-      if (!error && data?.payload) {
-        store = normalizeStore(data.payload as Partial<AuthStoreData>);
-      }
-    } catch {
-      // Table optional; continue with current store
-    }
+  if (!authRes.error && authRes.data?.payload) {
+    store = normalizeStore(authRes.data.payload as Partial<AuthStoreData>);
   }
 
-  // 2. Always synchronize member list strictly from real public.team_members in Supabase
-  if (teamDb) {
-    try {
-      const { data: rows, error } = await teamDb
-        .from('team_members')
-        .select('*');
+  if (!teamRes.error && Array.isArray(teamRes.data)) {
+    const dbRows = teamRes.data as SupabaseTeamRow[];
+    if (dbRows.length > 0) {
+      const prevById = new Map(store.members.map((m) => [m.id, m]));
+      const prevByCode = new Map(
+        store.members.map((m) => [m.employeeCode.toLowerCase(), m])
+      );
+      const prevByUsername = new Map(
+        store.members
+          .filter((m) => Boolean(m.username))
+          .map((m) => [m.username!.toLowerCase(), m])
+      );
 
-      if (!error && Array.isArray(rows)) {
-        const dbRows = rows as SupabaseTeamRow[];
-        if (dbRows.length > 0) {
-          const prevById = new Map(store.members.map((m) => [m.id, m]));
-          const prevByCode = new Map(
-            store.members.map((m) => [m.employeeCode.toLowerCase(), m])
-          );
+      store.members = dbRows.map((r) => {
+        const codeKey = (r.employee_code || '').toLowerCase();
+        const existing =
+          prevById.get(r.id) ??
+          prevByCode.get(codeKey) ??
+          prevByUsername.get(codeKey);
+        const shiftVal = VALID_SHIFTS.includes(r.shift as MemberShift)
+          ? (r.shift as MemberShift)
+          : 'Hành chính';
+        const statusVal = VALID_STATUSES.includes(r.status as MemberStatus)
+          ? (r.status as MemberStatus)
+          : 'Đang làm việc';
 
-          store.members = dbRows.map((r) => {
-            const existing =
-              prevById.get(r.id) ??
-              prevByCode.get((r.employee_code || '').toLowerCase());
-            const shiftVal = VALID_SHIFTS.includes(r.shift as MemberShift)
-              ? (r.shift as MemberShift)
-              : 'Hành chính';
-            const statusVal = VALID_STATUSES.includes(r.status as MemberStatus)
-              ? (r.status as MemberStatus)
-              : 'Đang làm việc';
-            return {
-              id: r.id,
-              employeeCode: r.employee_code,
-              name: r.name,
-              role: r.role ?? '',
-              accessRole: r.access_role === 'admin' ? 'admin' : 'user',
-              unit: r.unit ?? '',
-              email: r.email ?? '',
-              phone: r.phone ?? '',
-              shift: shiftVal,
-              status: statusVal,
-              avatar: r.avatar ?? undefined,
-              username: existing?.username,
-              passwordSalt: existing?.passwordSalt,
-              passwordHash: existing?.passwordHash,
-              accountActive: existing ? existing.accountActive !== false : true,
-            };
-          });
+        const dbUsername =
+          typeof r.username === 'string' && r.username.trim()
+            ? r.username.trim().toLowerCase()
+            : undefined;
+        const rawDbPassword =
+          (typeof r.password_hash === 'string' && r.password_hash.trim()
+            ? r.password_hash.trim()
+            : undefined) ??
+          (typeof r.password === 'string' && r.password.trim()
+            ? r.password.trim()
+            : undefined);
+
+        let passwordSalt = existing?.passwordSalt;
+        let passwordHash = existing?.passwordHash;
+        let dbPasswordValue = existing?.dbPasswordValue;
+
+        if (rawDbPassword) {
+          const parsedScrypt = parseScryptHash(rawDbPassword);
+          if (parsedScrypt) {
+            passwordSalt = parsedScrypt.salt;
+            passwordHash = parsedScrypt.hash;
+            dbPasswordValue = undefined;
+          } else {
+            passwordSalt = undefined;
+            passwordHash = undefined;
+            dbPasswordValue = rawDbPassword;
+          }
         }
-      }
-    } catch {
-      // Keep current store if Supabase is temporarily unreachable
+
+        const hasAccountCreds = Boolean(passwordHash || dbPasswordValue);
+        const resolvedUsername =
+          dbUsername ??
+          existing?.username ??
+          (hasAccountCreds ? codeKey : undefined);
+
+        const resolvedActive =
+          typeof r.account_active === 'boolean'
+            ? r.account_active
+            : existing
+              ? existing.accountActive !== false
+              : true;
+
+        return {
+          id: r.id,
+          employeeCode: r.employee_code,
+          name: r.name,
+          role: r.role ?? '',
+          accessRole: r.access_role === 'admin' ? 'admin' : 'user',
+          unit: r.unit ?? '',
+          email: r.email ?? '',
+          phone: r.phone ?? '',
+          shift: shiftVal,
+          status: statusVal,
+          avatar: r.avatar ?? undefined,
+          username: resolvedUsername,
+          passwordSalt,
+          passwordHash,
+          dbPasswordValue,
+          accountActive: resolvedActive,
+        };
+      });
     }
   }
 
@@ -402,23 +536,39 @@ async function ensureStoreLoaded(force = false): Promise<AuthStoreData> {
   return store;
 }
 
-async function persistStore(nextStore: AuthStoreData): Promise<void> {
+async function persistStore(
+  nextStore: AuthStoreData
+): Promise<{ persistedToDb: boolean; error?: string }> {
   store = nextStore;
-  writeStoreToFile(nextStore);
+  const safeStore = sanitizeStoreForPersistence(nextStore);
+  writeStoreToFile(safeStore);
 
   const adminDb = getSupabaseAdmin();
-  if (!adminDb) return;
+  if (!adminDb) {
+    return {
+      persistedToDb: false,
+      error: 'Máy chủ chưa có khóa quản trị Supabase để lưu bảng tài khoản.',
+    };
+  }
   try {
     const { error } = await adminDb.from('app_auth_store').upsert({
       id: 'primary',
-      payload: nextStore,
+      payload: safeStore,
       updated_at: new Date().toISOString(),
     });
     if (!error) {
       lastRemoteSyncAt = Date.now();
+      return { persistedToDb: true };
     }
+    return {
+      persistedToDb: false,
+      error: 'Không thể lưu tài khoản vào bảng app_auth_store trên Supabase.',
+    };
   } catch {
-    // Table optional; local/tmp store already saved
+    return {
+      persistedToDb: false,
+      error: 'Không thể kết nối bảng app_auth_store trên Supabase.',
+    };
   }
 }
 
@@ -453,19 +603,10 @@ function toPublicMember(
     avatar: m.avatar,
     username: canSeeAccountMeta ? m.username || (hasEnvAdmin ? 'admin' : undefined) : undefined,
     hasAccount: canSeeAccountMeta
-      ? Boolean((m.username && m.passwordHash) || hasEnvAdmin)
+      ? Boolean((m.username && (m.passwordHash || m.dbPasswordValue)) || m.passwordHash || m.dbPasswordValue || hasEnvAdmin)
       : false,
     accountActive: m.accountActive,
   };
-}
-
-function needsAdminSetup(currentStore: AuthStoreData): boolean {
-  if (getEnvAdminPassword().length > 0) return false;
-  if (currentStore.adminClaimed) return false;
-  const hasAnyAdminPassword = currentStore.members.some(
-    (m) => m.accessRole === 'admin' && Boolean(m.username && m.passwordHash)
-  );
-  return !hasAnyAdminPassword;
 }
 
 function signToken(member: StoredMember): string {
@@ -505,6 +646,83 @@ function verifyToken(token: string): SessionPayload | null {
   }
 }
 
+function parseSessionCookie(req: Request): string | null {
+  const cookieHeader = req.headers.cookie;
+  if (!cookieHeader) return null;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const name = part.slice(0, idx).trim();
+    if (name === SESSION_COOKIE_NAME) {
+      const value = part.slice(idx + 1).trim();
+      return value ? decodeURIComponent(value) : null;
+    }
+  }
+  return null;
+}
+
+function setSessionCookie(res: Response, token: string): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${SESSION_TTL_SECONDS}`
+  );
+}
+
+function clearSessionCookie(res: Response): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`
+  );
+}
+
+function hasValidCsrfGuard(req: Request): boolean {
+  const xrw = req.headers['x-requested-with'];
+  if (typeof xrw === 'string' && xrw.toLowerCase() === 'xmlhttprequest') {
+    return true;
+  }
+  const origin = req.headers.origin;
+  const expectedHost = (
+    (req.headers['x-forwarded-host'] as string | undefined) ||
+    req.headers.host ||
+    ''
+  )
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (typeof origin === 'string' && expectedHost) {
+    try {
+      const parsed = new URL(origin);
+      return parsed.host.toLowerCase() === expectedHost;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function extractRequestToken(req: Request): { token: string | null; viaCookie: boolean } {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice('Bearer '.length).trim();
+    if (bearer) return { token: bearer, viaCookie: false };
+  }
+  const cookieToken = parseSessionCookie(req);
+  if (cookieToken) return { token: cookieToken, viaCookie: true };
+  return { token: null, viaCookie: false };
+}
+
+function buildAuthStatusPayload(currentStore: AuthStoreData) {
+  const primaryAdmin =
+    currentStore.members.find((m) => m.accessRole === 'admin') ?? currentStore.members[0];
+  return {
+    needsAdminSetup: false,
+    envAdminConfigured: getEnvAdminPassword().length > 0,
+    defaultAdminUsername: primaryAdmin?.username || 'admin',
+    defaultAdminName: primaryAdmin?.name || 'Quản trị viên',
+  };
+}
+
 interface AuthedRequest extends Request {
   authMember?: StoredMember;
   authTokenJti?: string;
@@ -521,19 +739,25 @@ function asyncHandler(
 async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   try {
     const currentStore = await ensureStoreLoaded();
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    const { token, viaCookie } = extractRequestToken(req);
+    if (!token) {
       res.status(401).json({ error: 'Vui lòng đăng nhập để tiếp tục.' });
       return;
     }
-    const token = authHeader.slice('Bearer '.length).trim();
+    const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
+    if (viaCookie && isMutating && !hasValidCsrfGuard(req)) {
+      res.status(403).json({ error: 'Yêu cầu không hợp lệ.' });
+      return;
+    }
     const payload = verifyToken(token);
     if (!payload) {
+      if (viaCookie) clearSessionCookie(res);
       res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.' });
       return;
     }
     const member = currentStore.members.find((m) => m.id === payload.sub);
     if (!member || !member.accountActive) {
+      if (viaCookie) clearSessionCookie(res);
       res.status(401).json({ error: 'Tài khoản không tồn tại hoặc đã bị khóa.' });
       return;
     }
@@ -580,140 +804,173 @@ export function createApiApp(): express.Express {
     '/api/auth/status',
     asyncHandler(async (_req, res) => {
       const currentStore = await ensureStoreLoaded();
-      const primaryAdmin =
-        currentStore.members.find((m) => m.accessRole === 'admin') ?? currentStore.members[0];
-      res.json({
-        needsAdminSetup: needsAdminSetup(currentStore),
-        envAdminConfigured: getEnvAdminPassword().length > 0,
-        defaultAdminUsername: primaryAdmin?.username || 'admin',
-        defaultAdminName: primaryAdmin?.name || 'Quản trị viên',
-      });
+      res.json(buildAuthStatusPayload(currentStore));
     })
   );
 
-  app.post(
-    '/api/auth/setup-admin',
+  // Single-round-trip bootstrap endpoint: restores HttpOnly session across page refreshes
+  app.get(
+    '/api/auth/session',
     asyncHandler(async (req, res) => {
-    const currentStore = await ensureStoreLoaded(true);
-    if (!needsAdminSetup(currentStore)) {
-      res.status(409).json({
-        error: 'Tài khoản Quản trị viên đã được thiết lập. Vui lòng đăng nhập.',
+      const currentStore = await ensureStoreLoaded();
+      const status = buildAuthStatusPayload(currentStore);
+      const { token, viaCookie } = extractRequestToken(req);
+
+      if (token) {
+        const payload = verifyToken(token);
+        if (payload) {
+          const member = currentStore.members.find((m) => m.id === payload.sub);
+          if (member && member.accountActive) {
+            setSessionCookie(res, token);
+            res.json({
+              authenticated: true,
+              token,
+              user: toPublicMember(member, member),
+              members: currentStore.members.map((m) => toPublicMember(m, member)),
+              status,
+            });
+            return;
+          }
+        }
+        if (viaCookie) {
+          clearSessionCookie(res);
+        }
+      }
+
+      res.json({
+        authenticated: false,
+        status,
       });
-      return;
-    }
-
-    const username = normalizeUsername(req.body?.username || 'admin');
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    const adminName =
-      typeof req.body?.name === 'string' && req.body.name.trim()
-        ? req.body.name.trim().slice(0, 80)
-        : undefined;
-
-    if (!isValidUsername(username)) {
-      res.status(400).json({
-        error:
-          'Tên đăng nhập dài 3–32 ký tự, chỉ gồm chữ thường, số, dấu chấm, gạch dưới hoặc gạch ngang.',
-      });
-      return;
-    }
-    if (password.length < 6 || password.length > 128) {
-      res.status(400).json({ error: 'Mật khẩu phải từ 6 ký tự trở lên.' });
-      return;
-    }
-
-    const primaryAdmin =
-      currentStore.members.find((m) => m.accessRole === 'admin') ?? currentStore.members[0];
-    const { salt, hash } = hashPassword(password);
-    primaryAdmin.username = username;
-    primaryAdmin.passwordSalt = salt;
-    primaryAdmin.passwordHash = hash;
-    primaryAdmin.accountActive = true;
-    primaryAdmin.accessRole = 'admin';
-    if (adminName) {
-      primaryAdmin.name = adminName;
-    }
-    currentStore.adminClaimed = true;
-    await persistStore(currentStore);
-
-    const token = signToken(primaryAdmin);
-    res.status(201).json({
-      token,
-      user: toPublicMember(primaryAdmin, primaryAdmin),
-      members: currentStore.members.map((m) => toPublicMember(m, primaryAdmin)),
-    });
     })
   );
 
   app.post(
     '/api/auth/login',
     asyncHandler(async (req, res) => {
-    const currentStore = await ensureStoreLoaded();
-    if (needsAdminSetup(currentStore)) {
-      res.status(409).json({
-        error: 'Hệ thống chưa thiết lập mật khẩu Quản trị viên ban đầu.',
-        needsAdminSetup: true,
+      const identifier = normalizeUsername(req.body?.username);
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+      if (!identifier || !password) {
+        res.status(400).json({ error: 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.' });
+        return;
+      }
+
+      const envAdminPwd = getEnvAdminPassword();
+      const verifyMemberCredentials = async (member: StoredMember): Promise<boolean> => {
+        if (member.passwordSalt && member.passwordHash) {
+          return verifyPassword(password, member.passwordSalt, member.passwordHash);
+        }
+        if (member.dbPasswordValue) {
+          if (isBcryptHash(member.dbPasswordValue)) {
+            const teamDb = getSupabaseTeamClient();
+            if (!teamDb) return false;
+            try {
+              const { data, error } = await teamDb.rpc('verify_member_password', {
+                p_member_id: member.id,
+                p_password: password,
+              });
+              return !error && data === true;
+            } catch {
+              return false;
+            }
+          }
+          // Plain initial password entered directly in Supabase Table Editor:
+          // verify in constant time, then immediately upgrade to a salted scrypt hash in DB.
+          if (timingSafeStringEqual(password, member.dbPasswordValue)) {
+            const upgraded = hashPassword(password);
+            member.passwordSalt = upgraded.salt;
+            member.passwordHash = upgraded.hash;
+            member.dbPasswordValue = undefined;
+            if (!member.username) {
+              member.username = member.employeeCode.toLowerCase();
+            }
+            await updateMemberAuthInSupabaseTeam(member);
+            await persistStore(store);
+            return true;
+          }
+        }
+        return false;
+      };
+
+      const attemptLogin = async (currentStore: AuthStoreData) => {
+        const primaryAdminId = getPrimaryAdminId(currentStore);
+        let member = currentStore.members.find(
+          (m) =>
+            (m.username && m.username.toLowerCase() === identifier) ||
+            m.employeeCode.toLowerCase() === identifier
+        );
+
+        if (!member && envAdminPwd.length > 0 && identifier === 'admin') {
+          member =
+            currentStore.members.find((m) => m.id === primaryAdminId) ??
+            currentStore.members.find((m) => m.accessRole === 'admin') ??
+            currentStore.members[0];
+        }
+
+        const isPrimaryEnvAdmin =
+          Boolean(member) &&
+          envAdminPwd.length > 0 &&
+          (member!.id === 'mem-1' || member!.id === primaryAdminId);
+
+        if (!member) {
+          return { ok: false as const, status: 401, error: 'Tên đăng nhập hoặc mật khẩu không đúng.' };
+        }
+
+        if (!member.accountActive) {
+          return {
+            ok: false as const,
+            status: 403,
+            error: 'Tài khoản này đang bị tạm khóa. Vui lòng liên hệ Admin.',
+          };
+        }
+
+        let valid = false;
+        if (isPrimaryEnvAdmin && timingSafeStringEqual(password, envAdminPwd)) {
+          valid = true;
+        } else {
+          valid = await verifyMemberCredentials(member);
+        }
+
+        if (!valid) {
+          return { ok: false as const, status: 401, error: 'Tên đăng nhập hoặc mật khẩu không đúng.' };
+        }
+
+        return { ok: true as const, member, currentStore };
+      };
+
+      const initialStore = await ensureStoreLoaded();
+      let result = await attemptLogin(initialStore);
+
+      // On login miss, force-refresh from Supabase once in case credentials were just updated
+      if (!result.ok && result.status === 401 && getSupabaseTeamClient()) {
+        const freshStore = await ensureStoreLoaded(true);
+        result = await attemptLogin(freshStore);
+      }
+
+      if (!result.ok) {
+        const activeStore = store;
+        const anyHasPassword = activeStore.members.some((m) =>
+          Boolean(m.passwordHash || m.dbPasswordValue)
+        );
+        if (result.status === 401 && !anyHasPassword && !envAdminPwd) {
+          res.status(503).json({
+            error:
+              'Chưa có mật khẩu tài khoản nào trong cơ sở dữ liệu. Vui lòng thêm cột username và password_hash vào bảng team_members trên Supabase.',
+          });
+          return;
+        }
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      const { member, currentStore } = result;
+      const token = signToken(member);
+      setSessionCookie(res, token);
+      res.json({
+        token,
+        user: toPublicMember(member, member),
+        members: currentStore.members.map((m) => toPublicMember(m, member)),
       });
-      return;
-    }
-
-    const identifier = normalizeUsername(req.body?.username);
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
-
-    if (!identifier || !password) {
-      res.status(400).json({ error: 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.' });
-      return;
-    }
-
-    const envAdminPwd = getEnvAdminPassword();
-    const primaryAdminId = getPrimaryAdminId(currentStore);
-    let member = currentStore.members.find(
-      (m) =>
-        (m.username && m.username.toLowerCase() === identifier) ||
-        m.employeeCode.toLowerCase() === identifier
-    );
-
-    if (!member && envAdminPwd.length > 0 && identifier === 'admin') {
-      member =
-        currentStore.members.find((m) => m.id === primaryAdminId) ??
-        currentStore.members.find((m) => m.accessRole === 'admin') ??
-        currentStore.members[0];
-    }
-
-    const isPrimaryEnvAdmin =
-      Boolean(member) &&
-      envAdminPwd.length > 0 &&
-      (member!.id === 'mem-1' || member!.id === primaryAdminId);
-
-    if (!member || (!member.username && !isPrimaryEnvAdmin)) {
-      res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không đúng.' });
-      return;
-    }
-
-    if (!member.accountActive) {
-      res
-        .status(403)
-        .json({ error: 'Tài khoản này đang bị tạm khóa. Vui lòng liên hệ Admin.' });
-      return;
-    }
-
-    let valid = false;
-    if (isPrimaryEnvAdmin && timingSafeStringEqual(password, envAdminPwd)) {
-      valid = true;
-    } else if (member.passwordSalt && member.passwordHash) {
-      valid = verifyPassword(password, member.passwordSalt, member.passwordHash);
-    }
-
-    if (!valid) {
-      res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không đúng.' });
-      return;
-    }
-
-    const token = signToken(member);
-    res.json({
-      token,
-      user: toPublicMember(member, member),
-      members: currentStore.members.map((m) => toPublicMember(m, member)),
-    });
     })
   );
 
@@ -725,10 +982,19 @@ export function createApiApp(): express.Express {
     });
   });
 
-  app.post('/api/auth/logout', requireAuth, (req: AuthedRequest, res) => {
-    if (req.authTokenJti) {
-      revokedTokenIds.add(req.authTokenJti);
+  app.post('/api/auth/logout', (req: AuthedRequest, res) => {
+    const { token, viaCookie } = extractRequestToken(req);
+    if (viaCookie && !hasValidCsrfGuard(req)) {
+      res.status(403).json({ error: 'Yêu cầu không hợp lệ.' });
+      return;
     }
+    if (token) {
+      const payload = verifyToken(token);
+      if (payload?.jti) {
+        revokedTokenIds.add(payload.jti);
+      }
+    }
+    clearSessionCookie(res);
     res.json({ ok: true });
   });
 
@@ -736,39 +1002,74 @@ export function createApiApp(): express.Express {
     '/api/auth/change-password',
     requireAuth,
     asyncHandler(async (req: AuthedRequest, res) => {
-    const currentPassword =
-      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
-    const newPassword =
-      typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      const currentPassword =
+        typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+      const newPassword =
+        typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
 
-    if (newPassword.length < 6 || newPassword.length > 128) {
-      res.status(400).json({ error: 'Mật khẩu mới phải từ 6 ký tự trở lên.' });
-      return;
-    }
+      if (newPassword.length < 6 || newPassword.length > 128) {
+        res.status(400).json({ error: 'Mật khẩu mới phải từ 6 ký tự trở lên.' });
+        return;
+      }
 
-    const member = req.authMember!;
-    const envAdminPwd = getEnvAdminPassword();
-    if (member.id === 'mem-1' && envAdminPwd.length > 0) {
-      res.status(400).json({
-        error: 'Mật khẩu Admin đang được quản lý qua biến môi trường ADMIN_PASSWORD.',
-      });
-      return;
-    }
+      const freshStore = await ensureStoreLoaded(true);
+      const member = freshStore.members.find((m) => m.id === req.authMember!.id);
+      if (!member) {
+        res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
+        return;
+      }
 
-    if (
-      !member.passwordSalt ||
-      !member.passwordHash ||
-      !verifyPassword(currentPassword, member.passwordSalt, member.passwordHash)
-    ) {
-      res.status(401).json({ error: 'Mật khẩu hiện tại không chính xác.' });
-      return;
-    }
+      const envAdminPwd = getEnvAdminPassword();
+      const primaryAdminId = getPrimaryAdminId(freshStore);
+      const isPrimaryEnvAdmin =
+        envAdminPwd.length > 0 &&
+        (member.id === 'mem-1' || member.id === primaryAdminId);
 
-    const { salt, hash } = hashPassword(newPassword);
-    member.passwordSalt = salt;
-    member.passwordHash = hash;
-    await persistStore(store);
-    res.json({ ok: true });
+      let matchesStored = false;
+      if (member.passwordSalt && member.passwordHash) {
+        matchesStored = verifyPassword(currentPassword, member.passwordSalt, member.passwordHash);
+      } else if (member.dbPasswordValue) {
+        if (isBcryptHash(member.dbPasswordValue)) {
+          const teamDb = getSupabaseTeamClient();
+          if (teamDb) {
+            const { data, error } = await teamDb.rpc('verify_member_password', {
+              p_member_id: member.id,
+              p_password: currentPassword,
+            });
+            matchesStored = !error && data === true;
+          }
+        } else {
+          matchesStored = timingSafeStringEqual(currentPassword, member.dbPasswordValue);
+        }
+      }
+      const matchesEnvAdmin =
+        isPrimaryEnvAdmin && timingSafeStringEqual(currentPassword, envAdminPwd);
+
+      if (!matchesStored && !matchesEnvAdmin) {
+        res.status(401).json({ error: 'Mật khẩu hiện tại không chính xác.' });
+        return;
+      }
+
+      const { salt, hash } = hashPassword(newPassword);
+      if (!member.username) {
+        member.username = member.employeeCode.toLowerCase();
+      }
+      member.passwordSalt = salt;
+      member.passwordHash = hash;
+      member.dbPasswordValue = undefined;
+      const [savedStore, savedTeam] = await Promise.all([
+        persistStore(freshStore),
+        updateMemberAuthInSupabaseTeam(member),
+      ]);
+      if (IS_SERVERLESS_READONLY && !savedStore.persistedToDb && !savedTeam.savedAuth) {
+        res.status(503).json({
+          error:
+            savedStore.error ||
+            'Không thể lưu mật khẩu mới lên cơ sở dữ liệu. Vui lòng kiểm tra cấu hình Supabase.',
+        });
+        return;
+      }
+      res.json({ ok: true });
     })
   );
 
@@ -871,9 +1172,45 @@ export function createApiApp(): express.Express {
       accountActive: true,
     };
 
+    await ensureStoreLoaded(true);
+    if (
+      store.members.some(
+        (m) => m.employeeCode.toLowerCase() === employeeCode.toLowerCase()
+      )
+    ) {
+      res.status(409).json({ error: `Mã nhân viên "${employeeCode}" đã tồn tại.` });
+      return;
+    }
+
+    if (
+      assignedUsername &&
+      store.members.some((m) => m.username?.toLowerCase() === assignedUsername)
+    ) {
+      res
+        .status(409)
+        .json({ error: `Tên đăng nhập "${assignedUsername}" đã được sử dụng.` });
+      return;
+    }
+
     store.members.unshift(newMember);
-    await persistStore(store);
-    await upsertMemberToSupabaseTeam(newMember);
+    const [savedStore, savedTeam] = await Promise.all([
+      persistStore(store),
+      upsertMemberToSupabaseTeam(newMember),
+    ]);
+    if (
+      IS_SERVERLESS_READONLY &&
+      assignedUsername &&
+      !savedStore.persistedToDb &&
+      !savedTeam.savedAuth
+    ) {
+      store.members = store.members.filter((m) => m.id !== newMember.id);
+      res.status(503).json({
+        error:
+          savedStore.error ||
+          'Không thể lưu mật khẩu tài khoản lên cơ sở dữ liệu Supabase.',
+      });
+      return;
+    }
 
     res.status(201).json({
       member: toPublicMember(newMember, viewer),
@@ -888,6 +1225,7 @@ export function createApiApp(): express.Express {
     asyncHandler(async (req: AuthedRequest, res) => {
     const viewer = req.authMember!;
     const id = req.params.id;
+    await ensureStoreLoaded(true);
     const target = store.members.find((m) => m.id === id);
     if (!target) {
       res.status(404).json({ error: 'Không tìm thấy nhân viên.' });
@@ -969,6 +1307,7 @@ export function createApiApp(): express.Express {
     asyncHandler(async (req: AuthedRequest, res) => {
     const viewer = req.authMember!;
     const id = req.params.id;
+    await ensureStoreLoaded(true);
     const target = store.members.find((m) => m.id === id);
     if (!target) {
       res.status(404).json({ error: 'Không tìm thấy nhân viên.' });
@@ -1027,6 +1366,7 @@ export function createApiApp(): express.Express {
       target.username = username;
       target.passwordSalt = hashed.salt;
       target.passwordHash = hashed.hash;
+      target.dbPasswordValue = undefined;
       target.accountActive = true;
     } else if (username) {
       target.username = username;
@@ -1036,7 +1376,18 @@ export function createApiApp(): express.Express {
       target.accountActive = req.body.accountActive;
     }
 
-    await persistStore(store);
+    const [savedStore, savedTeam] = await Promise.all([
+      persistStore(store),
+      updateMemberAuthInSupabaseTeam(target),
+    ]);
+    if (IS_SERVERLESS_READONLY && !savedStore.persistedToDb && !savedTeam.savedAuth) {
+      res.status(503).json({
+        error:
+          savedStore.error ||
+          'Không thể lưu mật khẩu tài khoản lên cơ sở dữ liệu Supabase.',
+      });
+      return;
+    }
 
     res.json({
       member: toPublicMember(target, viewer),
@@ -1051,6 +1402,7 @@ export function createApiApp(): express.Express {
     asyncHandler(async (req: AuthedRequest, res) => {
     const viewer = req.authMember!;
     const id = req.params.id;
+    await ensureStoreLoaded(true);
     const target = store.members.find((m) => m.id === id);
     if (!target) {
       res.status(404).json({ error: 'Không tìm thấy nhân viên.' });

@@ -1,9 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { startTransition, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
   Boxes,
+  CheckCircle2,
   FileBarChart2,
   HardDrive,
+  LayoutDashboard,
+  Loader2,
   Menu,
   Plus,
 } from 'lucide-react';
@@ -86,10 +89,33 @@ const ASSET_SUB_TABS: {
   { id: 'reports', label: 'Báo cáo kiểm kê', icon: FileBarChart2 },
 ];
 
+const NAV_PREF_KEY = 'qlp_ui_nav_v1';
+const VALID_SECTIONS: NavSection[] = ['overview', 'tasks', 'overtime', 'attendance', 'assets', 'team'];
+const VALID_ASSET_TABS: AssetSubTab[] = ['assets', 'supplies', 'movements', 'reports'];
+
+function loadSavedNavPref(): { section: NavSection; assetSubTab: AssetSubTab } {
+  try {
+    const raw = window.localStorage.getItem(NAV_PREF_KEY);
+    if (!raw) return { section: 'overview', assetSubTab: 'assets' };
+    const parsed = JSON.parse(raw) as { section?: string; assetSubTab?: string };
+    return {
+      section: VALID_SECTIONS.includes(parsed.section as NavSection)
+        ? (parsed.section as NavSection)
+        : 'overview',
+      assetSubTab: VALID_ASSET_TABS.includes(parsed.assetSubTab as AssetSubTab)
+        ? (parsed.assetSubTab as AssetSubTab)
+        : 'assets',
+    };
+  } catch {
+    return { section: 'overview', assetSubTab: 'assets' };
+  }
+}
+
 export default function App() {
+  const initialNav = useMemo(() => loadSavedNavPref(), []);
   const [data, setData] = useState<WorkspaceState>(() => loadWorkspaceData());
-  const [activeSection, setActiveSection] = useState<NavSection>('overview');
-  const [assetSubTab, setAssetSubTab] = useState<AssetSubTab>('assets');
+  const [activeSection, setActiveSection] = useState<NavSection>(initialNav.section);
+  const [assetSubTab, setAssetSubTab] = useState<AssetSubTab>(initialNav.assetSubTab);
   const [taskPeriodPreset, setTaskPeriodPreset] = useState<'all' | TaskPeriodType>('day');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [preselectedSupplyId, setPreselectedSupplyId] = useState<string | null>(null);
@@ -97,10 +123,12 @@ export default function App() {
   const [taskCreateTrigger, setTaskCreateTrigger] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Server-verified Authentication state (Bearer token kept strictly in JS memory)
+  // Server-verified Authentication state (Bearer token kept strictly in JS memory;
+  // session persistence across page refreshes is handled by HttpOnly cookie)
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<TeamMember | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [authLoadError, setAuthLoadError] = useState('');
 
   // Personal Change Password Modal
@@ -116,17 +144,40 @@ export default function App() {
     document.documentElement.dataset.season = 'blue';
   }, []);
 
+  // Persist pure UI navigation tab preference so refresh stays on the same screen
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        NAV_PREF_KEY,
+        JSON.stringify({ section: activeSection, assetSubTab })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [activeSection, assetSubTab]);
+
   const [authReloadKey, setAuthReloadKey] = useState(0);
 
-  // Load initial auth status from server
+  // Restore existing HttpOnly session + load auth status in a single fast round-trip
   useEffect(() => {
     let active = true;
+    setAuthLoading(true);
     setAuthLoadError('');
     authApi
-      .getStatus()
-      .then((status) => {
+      .getSession()
+      .then((res) => {
         if (!active) return;
-        setAuthStatus(status);
+        setAuthStatus(res.status);
+        if (res.authenticated && res.token && res.user) {
+          setAuthToken(res.token);
+          setAuthUser(res.user);
+          if (Array.isArray(res.members)) {
+            setData((prev) => ({
+              ...prev,
+              members: res.members!,
+            }));
+          }
+        }
         setAuthLoadError('');
       })
       .catch((err) => {
@@ -134,6 +185,10 @@ export default function App() {
         setAuthLoadError(
           err instanceof Error ? err.message : 'Không thể kết nối máy chủ xác thực.'
         );
+      })
+      .finally(() => {
+        if (!active) return;
+        setAuthLoading(false);
       });
     return () => {
       active = false;
@@ -222,8 +277,10 @@ export default function App() {
     setAuthToken(null);
     setAuthUser(null);
     setPwdModalOpen(false);
-    if (token) {
-      authApi.logout(token).catch(() => {});
+    try {
+      await authApi.logout(token ?? '');
+    } catch {
+      // Best-effort server logout
     }
     try {
       const status = await authApi.getStatus();
@@ -325,13 +382,15 @@ export default function App() {
     if (section === 'team' && currentUser?.accessRole !== 'admin') {
       return;
     }
-    setActiveSection(section);
-    if (section === 'assets' && subTab) {
-      setAssetSubTab(subTab);
-    }
-    if (section === 'tasks' && taskPeriod) {
-      setTaskPeriodPreset(taskPeriod);
-    }
+    startTransition(() => {
+      setActiveSection(section);
+      if (section === 'assets' && subTab) {
+        setAssetSubTab(subTab);
+      }
+      if (section === 'tasks' && taskPeriod) {
+        setTaskPeriodPreset(taskPeriod);
+      }
+    });
   }
 
   // --- Workspace CRUD Handlers ---
@@ -600,12 +659,26 @@ export default function App() {
 
   // --- Auth Gate ---
   if (!authToken || !currentUser) {
-    if (!authStatus) {
+    if (authLoading || !authStatus) {
       return (
         <div className="min-h-screen bg-canvas flex items-center justify-center p-6">
-          <div className="bg-white border border-slate-200 rounded-xl px-6 py-5 text-sm text-slate-600 max-w-md w-full text-center space-y-3">
-            <p>{authLoadError || 'Đang kiểm tra trạng thái đăng nhập...'}</p>
-            {authLoadError && (
+          <div className="bg-white border border-slate-200/90 rounded-2xl shadow-xs px-7 py-7 max-w-sm w-full text-center space-y-4">
+            <div className="mx-auto h-11 w-11 rounded-xl bg-brand text-white flex items-center justify-center shadow-xs">
+              <LayoutDashboard className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="text-base font-bold tracking-tight text-slate-900">
+                Quản lý phòng
+              </div>
+              <p className="mt-1.5 text-xs text-slate-500">
+                {authLoadError || 'Đang khôi phục phiên làm việc...'}
+              </p>
+            </div>
+            {!authLoadError ? (
+              <div className="flex justify-center pt-1">
+                <Loader2 className="h-5 w-5 text-brand animate-spin" />
+              </div>
+            ) : (
               <button
                 type="button"
                 onClick={() => setAuthReloadKey((k) => k + 1)}
@@ -618,7 +691,7 @@ export default function App() {
         </div>
       );
     }
-    return <LoginView authStatus={authStatus} onAuthenticated={handleAuthenticated} />;
+    return <LoginView onAuthenticated={handleAuthenticated} />;
   }
 
   const meta = SECTION_META[activeSection];
@@ -629,10 +702,12 @@ export default function App() {
         activeSection={activeSection}
         onSelect={(section) => {
           if (section === 'team' && currentUser.accessRole !== 'admin') return;
-          setActiveSection(section);
-          if (section === 'tasks') {
-            setTaskPeriodPreset('day');
-          }
+          startTransition(() => {
+            setActiveSection(section);
+            if (section === 'tasks') {
+              setTaskPeriodPreset('day');
+            }
+          });
         }}
         currentUser={currentUser}
         onOpenChangePassword={() => {
@@ -920,9 +995,10 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-50 px-4 py-2.5 bg-slate-900 text-white text-xs font-medium rounded-lg shadow-lg print:hidden"
+          className="fixed bottom-5 right-5 z-50 inline-flex items-center gap-2 px-4 py-2.5 bg-slate-900 text-white text-xs font-medium rounded-lg shadow-lg print:hidden"
         >
-          {toast}
+          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+          <span>{toast}</span>
         </div>
       )}
     </div>

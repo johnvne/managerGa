@@ -5,7 +5,7 @@
 
 create extension if not exists "pgcrypto";
 
--- 1. Nhân viên (team_members)
+-- 1. Nhân viên (team_members) — gồm cả thông tin tài khoản đăng nhập (mật khẩu tự động băm an toàn bằng pgcrypto)
 create table if not exists public.team_members (
   id text primary key,
   employee_code text not null unique,
@@ -18,8 +18,69 @@ create table if not exists public.team_members (
   shift text not null default 'Hành chính',
   status text not null default 'Đang làm việc' check (status in ('Đang làm việc', 'Đang công tác', 'Nghỉ phép')),
   avatar text,
+  username text unique,
+  password_hash text,
+  account_active boolean not null default true,
   created_at timestamptz not null default now()
 );
+
+alter table public.team_members add column if not exists username text;
+alter table public.team_members add column if not exists password_hash text;
+alter table public.team_members add column if not exists account_active boolean not null default true;
+
+create unique index if not exists idx_team_members_username_lower
+  on public.team_members (lower(username))
+  where username is not null and btrim(username) <> '';
+
+-- Tự động mã hóa mật khẩu bằng bcrypt khi nhập trực tiếp trên Supabase Table Editor
+create or replace function public.hash_team_member_password()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  if new.username is not null then
+    new.username := nullif(lower(btrim(new.username)), '');
+  end if;
+
+  if new.password_hash is not null and btrim(new.password_hash) <> '' then
+    if left(new.password_hash, 7) <> 'scrypt:'
+       and left(new.password_hash, 4) not in ('$2a$', '$2b$', '$2y$') then
+      new.password_hash := crypt(new.password_hash, gen_salt('bf'));
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_hash_team_member_password on public.team_members;
+create trigger trg_hash_team_member_password
+before insert or update of username, password_hash on public.team_members
+for each row execute function public.hash_team_member_password();
+
+-- Hàm kiểm tra mật khẩu đã băm bcrypt phía database
+create or replace function public.verify_member_password(p_member_id text, p_password text)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_hash text;
+begin
+  select password_hash into v_hash
+  from public.team_members
+  where id = p_member_id;
+
+  if v_hash is null or v_hash = '' then
+    return false;
+  end if;
+
+  return crypt(p_password, v_hash) = v_hash;
+end;
+$$;
 
 -- 2. Quản lý công việc theo ngày / tháng / năm (daily_tasks)
 create table if not exists public.daily_tasks (
@@ -40,8 +101,11 @@ create table if not exists public.daily_tasks (
   completed_at timestamptz,
   related_asset_code text,
   category text not null default 'Vận hành nhóm',
+  subtasks jsonb not null default '[]'::jsonb,
   created_at timestamptz not null default now()
 );
+
+alter table public.daily_tasks add column if not exists subtasks jsonb not null default '[]'::jsonb;
 
 -- 3. Đăng ký tăng ca (overtime_requests)
 create table if not exists public.overtime_requests (

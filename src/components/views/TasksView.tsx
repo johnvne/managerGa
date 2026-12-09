@@ -4,7 +4,10 @@ import {
   CalendarDays,
   CalendarRange,
   Check,
+  ChevronRight,
+  CornerDownRight,
   Download,
+  Eye,
   Layers,
   Pencil,
   Play,
@@ -12,11 +15,13 @@ import {
   RotateCcw,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import type {
   TaskPeriodType,
   TaskPriority,
   TaskStatus,
+  TaskSubtask,
   TeamMember,
   TeamTask,
 } from '../../types/workspace';
@@ -69,6 +74,31 @@ function getDefaultDueDate(period: TaskPeriodType, today: string): string {
   return `${y}-12-31`;
 }
 
+function getTaskProgress(task: TeamTask): {
+  done: number;
+  total: number;
+  percent: number;
+  hasSubtasks: boolean;
+} {
+  const list = task.subtasks ?? [];
+  const total = list.length;
+  if (total > 0) {
+    const done = list.filter((s) => s.completed).length;
+    return {
+      done,
+      total,
+      percent: Math.round((done / total) * 100),
+      hasSubtasks: true,
+    };
+  }
+  return {
+    done: task.status === 'Hoàn thành' ? 1 : 0,
+    total: 0,
+    percent: task.status === 'Hoàn thành' ? 100 : 0,
+    hasSubtasks: false,
+  };
+}
+
 export function TasksView({
   tasks,
   members,
@@ -112,7 +142,13 @@ export function TasksView({
   const [formStatus, setFormStatus] = useState<TaskStatus>('Chờ xử lý');
   const [formWorkDate, setFormWorkDate] = useState(today);
   const [formDueDate, setFormDueDate] = useState(today);
+  const [formSubtasks, setFormSubtasks] = useState<TaskSubtask[]>([]);
+  const [formSubtaskDraft, setFormSubtaskDraft] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<TeamTask | null>(null);
+
+  // Expanded parent tasks (click task title to reveal subtask checklist)
+  const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({});
+  const [inlineSubtaskDrafts, setInlineSubtaskDrafts] = useState<Record<string, string>>({});
 
   // Non-admin users only see their own assigned tasks; Admins see all tasks
   const scopedTasks = useMemo(
@@ -120,7 +156,7 @@ export function TasksView({
     [tasks, isAdmin, currentUser.id]
   );
 
-  // Task Detail Popup Modal (click task title)
+  // Task Detail Popup Modal
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
 
   const detailTask = useMemo(
@@ -208,14 +244,23 @@ export function TasksView({
         const creatorName = t.createdById
           ? memberMap.get(t.createdById)?.name.toLowerCase() ?? ''
           : '';
+        const subtaskMatch = (t.subtasks ?? []).some((s) =>
+          s.title.toLowerCase().includes(q)
+        );
         return (
           t.title.toLowerCase().includes(q) ||
           t.description.toLowerCase().includes(q) ||
           t.category.toLowerCase().includes(q) ||
           assigneeName.includes(q) ||
           creatorName.includes(q) ||
+          subtaskMatch ||
           (t.relatedAssetCode?.toLowerCase().includes(q) ?? false)
         );
+      })
+      .sort((a, b) => {
+        const aDone = a.status === 'Hoàn thành' ? 1 : 0;
+        const bDone = b.status === 'Hoàn thành' ? 1 : 0;
+        return aDone - bDone;
       });
   }, [periodScopedTasks, search, statusFilter, memberFilter, currentUser.id, memberMap]);
 
@@ -258,12 +303,17 @@ export function TasksView({
 
   function handleCompleteTask(task: TeamTask) {
     if (task.status === 'Hoàn thành') return;
+    const nowIso = new Date().toISOString();
+    const completedSubtasks = (task.subtasks ?? []).map((s) =>
+      s.completed ? s : { ...s, completed: true, completedAt: nowIso }
+    );
     onSaveTask(
       {
         ...task,
         status: 'Hoàn thành',
         reviewStatus: 'Chưa đánh giá',
-        completedAt: new Date().toISOString(),
+        completedAt: nowIso,
+        subtasks: completedSubtasks,
       },
       `Đã xác nhận hoàn thành: "${task.title}"`
     );
@@ -292,6 +342,78 @@ export function TasksView({
     );
   }
 
+  function toggleExpandTask(taskId: string) {
+    setExpandedTaskIds((prev) => ({ ...prev, [taskId]: !prev[taskId] }));
+  }
+
+  function handleToggleSubtask(task: TeamTask, subtaskId: string) {
+    if (task.status === 'Hoàn thành') return;
+    const nowIso = new Date().toISOString();
+    const nextSubtasks = (task.subtasks ?? []).map((s) =>
+      s.id === subtaskId
+        ? { ...s, completed: !s.completed, completedAt: !s.completed ? nowIso : undefined }
+        : s
+    );
+    const doneCount = nextSubtasks.filter((s) => s.completed).length;
+    const nextStatus: TaskStatus =
+      doneCount > 0 && task.status === 'Chờ xử lý' ? 'Đang thực hiện' : task.status;
+    const pct = nextSubtasks.length > 0 ? Math.round((doneCount / nextSubtasks.length) * 100) : 0;
+
+    onSaveTask(
+      {
+        ...task,
+        status: nextStatus,
+        subtasks: nextSubtasks,
+      },
+      `Tiến độ "${task.title}": ${pct}% (${doneCount}/${nextSubtasks.length} việc con)`
+    );
+  }
+
+  function handleAddInlineSubtask(task: TeamTask, rawTitle?: string) {
+    if (task.status === 'Hoàn thành') return;
+    const title = (rawTitle ?? inlineSubtaskDrafts[task.id] ?? '').trim();
+    if (!title) return;
+    const nextSubtasks: TaskSubtask[] = [
+      ...(task.subtasks ?? []),
+      {
+        id: generateId('sub'),
+        title,
+        completed: false,
+      },
+    ];
+    onSaveTask(
+      {
+        ...task,
+        subtasks: nextSubtasks,
+      },
+      `Đã thêm công việc con vào "${task.title}"`
+    );
+    setInlineSubtaskDrafts((prev) => ({ ...prev, [task.id]: '' }));
+    setExpandedTaskIds((prev) => ({ ...prev, [task.id]: true }));
+  }
+
+  function handleRemoveSubtask(task: TeamTask, subtaskId: string) {
+    if (task.status === 'Hoàn thành') return;
+    const nextSubtasks = (task.subtasks ?? []).filter((s) => s.id !== subtaskId);
+    onSaveTask(
+      {
+        ...task,
+        subtasks: nextSubtasks,
+      },
+      `Đã xóa công việc con khỏi "${task.title}"`
+    );
+  }
+
+  function handleAddFormSubtask() {
+    const title = formSubtaskDraft.trim();
+    if (!title) return;
+    setFormSubtasks((prev) => [
+      ...prev,
+      { id: generateId('sub'), title, completed: false },
+    ]);
+    setFormSubtaskDraft('');
+  }
+
   function openCreateModal() {
     const defaultPeriod: TaskPeriodType = periodTab === 'all' ? 'day' : periodTab;
     setEditingId(null);
@@ -303,6 +425,8 @@ export function TasksView({
     setFormStatus('Chờ xử lý');
     setFormWorkDate(today);
     setFormDueDate(getDefaultDueDate(defaultPeriod, today));
+    setFormSubtasks([]);
+    setFormSubtaskDraft('');
     setModalOpen(true);
   }
 
@@ -317,6 +441,8 @@ export function TasksView({
     setFormStatus(task.status);
     setFormWorkDate(task.workDate);
     setFormDueDate(task.dueDate);
+    setFormSubtasks((task.subtasks ?? []).map((s) => ({ ...s })));
+    setFormSubtaskDraft('');
     setModalOpen(true);
   }
 
@@ -324,6 +450,16 @@ export function TasksView({
     e.preventDefault();
     if (!formTitle.trim()) return;
     const prev = scopedTasks.find((t) => t.id === editingId);
+    const pendingDraft = formSubtaskDraft.trim();
+    const mergedSubtasks = pendingDraft
+      ? [...formSubtasks, { id: generateId('sub'), title: pendingDraft, completed: false }]
+      : formSubtasks;
+    const finalSubtasks =
+      formStatus === 'Hoàn thành'
+        ? mergedSubtasks.map((s) =>
+            s.completed ? s : { ...s, completed: true, completedAt: new Date().toISOString() }
+          )
+        : mergedSubtasks;
 
     onSaveTask({
       id: editingId ?? generateId('tsk'),
@@ -341,6 +477,7 @@ export function TasksView({
         formStatus === 'Hoàn thành' ? prev?.completedAt ?? new Date().toISOString() : undefined,
       relatedAssetCode: prev?.relatedAssetCode,
       category: prev?.category ?? 'Vận hành nhóm',
+      subtasks: finalSubtasks,
       createdAt: prev?.createdAt ?? today,
     });
     setModalOpen(false);
@@ -351,6 +488,8 @@ export function TasksView({
       'STT',
       'Chu kỳ',
       'Tiêu đề công việc',
+      'Tiến độ (%)',
+      'Việc con',
       'Mô tả',
       'Hạng mục',
       'Người giao',
@@ -360,19 +499,24 @@ export function TasksView({
       'Ngày bắt đầu',
       'Hạn hoàn thành',
     ];
-    const detailRows: (string | number)[][] = filteredTasks.map((t, idx) => [
-      idx + 1,
-      PERIOD_META[getPeriodType(t)].label,
-      t.title,
-      t.description,
-      t.category,
-      t.createdById ? memberMap.get(t.createdById)?.name ?? '' : '',
-      memberMap.get(t.assigneeId)?.name ?? '',
-      t.priority,
-      t.status === 'Chờ xử lý' ? 'Đang chờ' : t.status,
-      formatDateVN(t.workDate),
-      formatDateVN(t.dueDate),
-    ]);
+    const detailRows: (string | number)[][] = filteredTasks.map((t, idx) => {
+      const progress = getTaskProgress(t);
+      return [
+        idx + 1,
+        PERIOD_META[getPeriodType(t)].label,
+        t.title,
+        `${progress.percent}%`,
+        progress.hasSubtasks ? `${progress.done}/${progress.total}` : '—',
+        t.description,
+        t.category,
+        t.createdById ? memberMap.get(t.createdById)?.name ?? '' : '',
+        memberMap.get(t.assigneeId)?.name ?? '',
+        t.priority,
+        t.status === 'Chờ xử lý' ? 'Đang chờ' : t.status,
+        formatDateVN(t.workDate),
+        formatDateVN(t.dueDate),
+      ];
+    });
 
     const summaryHeaders = [
       'Chu kỳ',
@@ -744,9 +888,10 @@ export function TasksView({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                  <th className="py-3 px-4 whitespace-nowrap w-12">STT</th>
+                  <th className="py-3 px-4 whitespace-nowrap w-14">STT</th>
                   <th className="py-3 px-4 whitespace-nowrap">Tên công việc</th>
                   <th className="py-3 px-4 whitespace-nowrap">Ưu tiên</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Tiến độ</th>
                   <th className="py-3 px-4 whitespace-nowrap">Trạng thái</th>
                   <th className="py-3 px-4 text-right whitespace-nowrap">Thao tác</th>
                 </tr>
@@ -759,102 +904,340 @@ export function TasksView({
                     isAdmin ||
                     task.assigneeId === currentUser.id ||
                     task.createdById === currentUser.id;
+                  const progress = getTaskProgress(task);
+                  const subtasks = [...(task.subtasks ?? [])].sort(
+                    (a, b) => Number(a.completed) - Number(b.completed)
+                  );
+                  const isExpanded = Boolean(expandedTaskIds[task.id]);
+                  const draftValue = inlineSubtaskDrafts[task.id] ?? '';
+                  const allSubtasksDone =
+                    progress.hasSubtasks && progress.done === progress.total && !isDone;
 
                   return (
-                    <tr key={task.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-3 px-4 text-xs font-mono tabular-nums font-semibold whitespace-nowrap">
-                        <span className={isDone ? 'text-sky-500' : 'text-rose-400'}>
-                          {index + 1}.
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 min-w-[260px]">
-                        <button
-                          type="button"
-                          onClick={() => setDetailTaskId(task.id)}
-                          className={`text-left text-sm font-medium hover:underline transition-colors cursor-pointer ${
-                            isDone
-                              ? 'text-sky-600 hover:text-sky-700'
-                              : 'text-rose-500 hover:text-rose-600'
-                          }`}
-                          title={`Xem chi tiết: ${task.title}`}
-                        >
-                          {task.title}
-                        </button>
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <StatusText
-                          label={task.priority}
-                          tone={
-                            task.priority === 'Cao'
-                              ? 'danger'
-                              : task.priority === 'Trung bình'
-                                ? 'warning'
-                                : 'neutral'
-                          }
-                        />
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <StatusText
-                          label={
-                            isDone
-                              ? 'Hoàn thành'
-                              : isWaiting
-                                ? 'Chờ xử lý'
-                                : 'Đang thực hiện'
-                          }
-                          tone={isDone ? 'success' : isWaiting ? 'warning' : 'info'}
-                        />
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          {!isDone ? (
-                            <>
+                    <React.Fragment key={task.id}>
+                      {/* Parent Task Row */}
+                      <tr
+                        className={`transition-colors ${
+                          isExpanded ? 'bg-slate-50/75' : 'hover:bg-slate-50/70'
+                        }`}
+                      >
+                        <td className="py-3 px-4 align-middle text-xs font-mono tabular-nums font-semibold whitespace-nowrap">
+                          <span className={isDone ? 'text-sky-500' : 'text-rose-400'}>
+                            {index + 1}.
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 align-middle min-w-[260px]">
+                          <button
+                            type="button"
+                            onClick={() => toggleExpandTask(task.id)}
+                            aria-expanded={isExpanded}
+                            className="group inline-flex items-center gap-1.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/30 rounded"
+                            title={
+                              isExpanded
+                                ? 'Thu gọn danh sách công việc con'
+                                : 'Nhấn để mở danh sách công việc con'
+                            }
+                          >
+                            <ChevronRight
+                              className={`h-4 w-4 shrink-0 text-slate-400 group-hover:text-slate-700 transition-transform duration-150 ${
+                                isExpanded ? 'rotate-90 text-brand' : ''
+                              }`}
+                            />
+                            <span
+                              className={`text-sm font-medium group-hover:underline transition-colors ${
+                                isDone
+                                  ? 'text-sky-600 group-hover:text-sky-700'
+                                  : 'text-rose-500 group-hover:text-rose-600'
+                              }`}
+                            >
+                              {task.title}
+                            </span>
+                            {progress.hasSubtasks && (
+                              <span className="text-[11px] font-mono tabular-nums text-slate-400 ml-1 whitespace-nowrap">
+                                ({progress.done}/{progress.total} việc con)
+                              </span>
+                            )}
+                          </button>
+                        </td>
+                        <td className="py-3 px-4 align-middle whitespace-nowrap">
+                          <StatusText
+                            label={task.priority}
+                            tone={
+                              task.priority === 'Cao'
+                                ? 'danger'
+                                : task.priority === 'Trung bình'
+                                  ? 'warning'
+                                  : 'neutral'
+                            }
+                          />
+                        </td>
+                        <td className="py-3 px-4 align-middle whitespace-nowrap">
+                          <div className="inline-flex items-center gap-2">
+                            <div
+                              className="h-1.5 w-20 bg-slate-100 rounded-full overflow-hidden shrink-0"
+                              role="progressbar"
+                              aria-valuenow={progress.percent}
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                              aria-label={`Tiến độ hoàn thành ${progress.percent}%`}
+                            >
+                              <div
+                                className={`h-full rounded-full transition-all duration-200 ${
+                                  progress.percent === 100
+                                    ? 'bg-emerald-500'
+                                    : progress.percent > 0
+                                      ? 'bg-brand'
+                                      : 'bg-slate-200'
+                                }`}
+                                style={{ width: `${progress.percent}%` }}
+                              />
+                            </div>
+                            <span
+                              className={`text-xs font-mono tabular-nums font-semibold w-9 ${
+                                progress.percent === 100
+                                  ? 'text-emerald-700'
+                                  : progress.percent > 0
+                                    ? 'text-brand'
+                                    : 'text-slate-400'
+                              }`}
+                            >
+                              {progress.percent}%
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 align-middle whitespace-nowrap">
+                          <StatusText
+                            label={
+                              isDone
+                                ? 'Hoàn thành'
+                                : isWaiting
+                                  ? 'Chờ xử lý'
+                                  : 'Đang thực hiện'
+                            }
+                            tone={isDone ? 'success' : isWaiting ? 'warning' : 'info'}
+                          />
+                        </td>
+                        <td className="py-3 px-4 align-middle text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            {!isDone && canManage && (
                               <button
                                 type="button"
-                                onClick={() => handleCompleteTask(task)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded transition-colors cursor-pointer"
+                                onClick={() => {
+                                  setExpandedTaskIds((prev) => ({ ...prev, [task.id]: true }));
+                                }}
+                                aria-label={`Thêm công việc con cho ${task.title}`}
+                                title="Thêm công việc con"
+                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-brand bg-brand-soft/80 hover:bg-brand-soft rounded transition-colors whitespace-nowrap cursor-pointer"
                               >
-                                <Check className="h-3.5 w-3.5" />
-                                <span>Hoàn thành</span>
+                                <Plus className="h-3.5 w-3.5" />
+                                <span>Việc con</span>
                               </button>
-                              {canManage && (
-                                <button
-                                  type="button"
-                                  onClick={() => openEditModal(task)}
-                                  aria-label={`Chỉnh sửa công việc ${task.title}`}
-                                  title="Chỉnh sửa"
-                                  className="p-1.5 text-slate-400 hover:text-slate-900 hover:bg-slate-100 rounded transition-colors cursor-pointer"
-                                >
-                                  <Pencil className="h-4 w-4" />
-                                </button>
-                              )}
-                              {isAdmin && (
-                                <button
-                                  type="button"
-                                  onClick={() => setDeleteTarget(task)}
-                                  aria-label={`Xóa công việc ${task.title}`}
-                                  title="Xóa"
-                                  className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded transition-colors cursor-pointer"
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </button>
-                              )}
-                            </>
-                          ) : isAdmin ? (
+                            )}
                             <button
                               type="button"
                               onClick={() => setDetailTaskId(task.id)}
-                              title="Nhấn để khởi động lại hoặc xóa đề mục"
-                              className="text-xs text-slate-500 hover:text-brand hover:underline transition-colors cursor-pointer"
+                              aria-label={`Xem chi tiết ${task.title}`}
+                              title="Xem chi tiết"
+                              className="p-1.5 text-slate-400 hover:text-brand hover:bg-brand-soft/60 rounded transition-colors cursor-pointer"
                             >
-                              Đã khóa
+                              <Eye className="h-4 w-4" />
                             </button>
-                          ) : (
-                            <span className="text-xs text-slate-400">Đã khóa</span>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
+                            {!isDone ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCompleteTask(task)}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                                    allSubtasksDone
+                                      ? 'text-white bg-emerald-600 hover:bg-emerald-700'
+                                      : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
+                                  }`}
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                  <span>Hoàn thành</span>
+                                </button>
+                                {canManage && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditModal(task)}
+                                    aria-label={`Chỉnh sửa công việc ${task.title}`}
+                                    title="Chỉnh sửa"
+                                    className="p-1.5 text-slate-400 hover:text-slate-900 hover:bg-slate-100 rounded transition-colors cursor-pointer"
+                                  >
+                                    <Pencil className="h-4 w-4" />
+                                  </button>
+                                )}
+                                {isAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeleteTarget(task)}
+                                    aria-label={`Xóa công việc ${task.title}`}
+                                    title="Xóa"
+                                    className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded transition-colors cursor-pointer"
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                  </button>
+                                )}
+                              </>
+                            ) : isAdmin ? (
+                              <button
+                                type="button"
+                                onClick={() => setDetailTaskId(task.id)}
+                                title="Nhấn để khởi động lại hoặc xóa đề mục"
+                                className="text-xs text-slate-500 hover:text-brand hover:underline transition-colors cursor-pointer ml-1"
+                              >
+                                Đã khóa
+                              </button>
+                            ) : (
+                              <span className="text-xs text-slate-400 ml-1">Đã khóa</span>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+
+                      {/* Aligned Subtask Rows when Parent Task is Expanded */}
+                      {isExpanded &&
+                        subtasks.map((sub, subIdx) => (
+                          <tr
+                            key={sub.id}
+                            className="bg-slate-50/60 hover:bg-slate-100/60 transition-colors"
+                          >
+                            <td className="py-2.5 px-4 align-middle text-xs font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                              {index + 1}.{subIdx + 1}
+                            </td>
+                            <td className="py-2.5 px-4 pl-9 align-middle min-w-[260px]">
+                              <div className="inline-flex items-center gap-2">
+                                <CornerDownRight className="h-3.5 w-3.5 text-slate-300 shrink-0" />
+                                <span
+                                  className={`text-sm ${
+                                    sub.completed
+                                      ? 'line-through text-slate-400'
+                                      : 'text-slate-800'
+                                  }`}
+                                >
+                                  {sub.title}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-4 align-middle text-xs text-slate-400 whitespace-nowrap">
+                              —
+                            </td>
+                            <td className="py-2.5 px-4 align-middle whitespace-nowrap">
+                              <span
+                                className={`text-xs font-mono tabular-nums font-medium ${
+                                  sub.completed ? 'text-emerald-700' : 'text-slate-400'
+                                }`}
+                              >
+                                {sub.completed ? '100%' : '0%'}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-4 align-middle whitespace-nowrap">
+                              <StatusText
+                                label={sub.completed ? 'Hoàn thành' : 'Chưa xong'}
+                                tone={sub.completed ? 'success' : 'neutral'}
+                              />
+                            </td>
+                            <td className="py-2.5 px-4 align-middle text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                {!isDone ? (
+                                  <>
+                                    {sub.completed ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleToggleSubtask(task, sub.id)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-100 rounded transition-colors whitespace-nowrap cursor-pointer"
+                                        title="Nhấn để bỏ đánh dấu hoàn thành"
+                                      >
+                                        <RotateCcw className="h-3 w-3" />
+                                        <span>Bỏ chọn</span>
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleToggleSubtask(task, sub.id)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded transition-colors whitespace-nowrap cursor-pointer"
+                                      >
+                                        <Check className="h-3.5 w-3.5" />
+                                        <span>Hoàn thành</span>
+                                      </button>
+                                    )}
+                                    {canManage && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemoveSubtask(task, sub.id)}
+                                        aria-label={`Xóa công việc con ${sub.title}`}
+                                        title="Xóa việc con"
+                                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors cursor-pointer"
+                                      >
+                                        <X className="h-3.5 w-3.5" />
+                                      </button>
+                                    )}
+                                  </>
+                                ) : (
+                                  <span className="text-xs text-slate-400">Đã khóa</span>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+
+                      {/* Inline Add Subtask Row when Parent Task is Expanded */}
+                      {isExpanded && !isDone && canManage && (
+                        <tr className="bg-slate-50/90">
+                          <td className="py-2.5 px-4 align-middle text-xs font-mono text-slate-400 whitespace-nowrap">
+                            +
+                          </td>
+                          <td colSpan={4} className="py-2.5 px-4 pl-9 align-middle">
+                            <input
+                              type="text"
+                              value={draftValue}
+                              onChange={(e) =>
+                                setInlineSubtaskDrafts((prev) => ({
+                                  ...prev,
+                                  [task.id]: e.target.value,
+                                }))
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleAddInlineSubtask(task);
+                                }
+                              }}
+                              placeholder={
+                                subtasks.length === 0
+                                  ? 'Chưa có mục con — nhập tên công việc con cần làm rồi nhấn Enter...'
+                                  : 'Thêm công việc con khác rồi nhấn Enter...'
+                              }
+                              className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:border-brand focus:outline-none"
+                            />
+                          </td>
+                          <td className="py-2.5 px-4 align-middle text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              disabled={!draftValue.trim()}
+                              onClick={() => handleAddInlineSubtask(task)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-brand hover:bg-brand-hover disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              <span>Thêm việc con</span>
+                            </button>
+                          </td>
+                        </tr>
+                      )}
+
+                      {isExpanded && subtasks.length === 0 && (isDone || !canManage) && (
+                        <tr className="bg-slate-50/75">
+                          <td
+                            colSpan={6}
+                            className="py-2.5 px-4 pl-14 text-xs text-slate-400"
+                          >
+                            {isDone
+                              ? 'Công việc lớn đã hoàn thành và không có mục con.'
+                              : 'Chưa có công việc con nào trong đầu việc này.'}
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   );
                 })}
               </tbody>
@@ -969,6 +1352,117 @@ export function TasksView({
                   {detailTask.description || 'Chưa có mô tả chi tiết cho đầu việc này.'}
                 </div>
               </div>
+
+              {/* Subtasks Checklist & Progress inside Detail Modal */}
+              {(() => {
+                const dProgress = getTaskProgress(detailTask);
+                const dSubtasks = detailTask.subtasks ?? [];
+                const dDraft = inlineSubtaskDrafts[detailTask.id] ?? '';
+                return (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-medium text-slate-700">
+                        Tiến độ công việc con
+                      </span>
+                      <span className="font-mono tabular-nums font-semibold text-brand">
+                        {dProgress.percent}%{' '}
+                        <span className="font-normal text-slate-400">
+                          ({dProgress.done}/{dProgress.total} việc con)
+                        </span>
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-200 ${
+                          dProgress.percent === 100 ? 'bg-emerald-500' : 'bg-brand'
+                        }`}
+                        style={{ width: `${dProgress.percent}%` }}
+                      />
+                    </div>
+
+                    {dSubtasks.length > 0 && (
+                      <ul className="divide-y divide-slate-100 border border-slate-200/80 rounded-lg px-3">
+                        {dSubtasks.map((sub) => (
+                          <li
+                            key={sub.id}
+                            className="flex items-center justify-between gap-2 py-2 text-sm"
+                          >
+                            <button
+                              type="button"
+                              disabled={isDone}
+                              onClick={() => handleToggleSubtask(detailTask, sub.id)}
+                              className={`flex-1 flex items-center gap-2 text-left ${
+                                isDone ? 'cursor-default' : 'cursor-pointer'
+                              }`}
+                            >
+                              <span
+                                className={`h-4 w-4 rounded border flex items-center justify-center shrink-0 ${
+                                  sub.completed
+                                    ? 'bg-emerald-600 border-emerald-600 text-white'
+                                    : 'bg-white border-slate-300'
+                                }`}
+                              >
+                                {sub.completed && <Check className="h-3 w-3 stroke-[2.5]" />}
+                              </span>
+                              <span
+                                className={
+                                  sub.completed
+                                    ? 'line-through text-slate-400'
+                                    : 'text-slate-800'
+                                }
+                              >
+                                {sub.title}
+                              </span>
+                            </button>
+                            {!isDone && canManage && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveSubtask(detailTask, sub.id)}
+                                className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
+                                aria-label={`Xóa công việc con ${sub.title}`}
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {!isDone && canManage && (
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={dDraft}
+                          onChange={(e) =>
+                            setInlineSubtaskDrafts((prev) => ({
+                              ...prev,
+                              [detailTask.id]: e.target.value,
+                            }))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddInlineSubtask(detailTask);
+                            }
+                          }}
+                          placeholder="Thêm công việc con..."
+                          className="flex-1 px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:border-brand focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={!dDraft.trim()}
+                          onClick={() => handleAddInlineSubtask(detailTask)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-brand hover:bg-brand-hover disabled:opacity-50 rounded-lg whitespace-nowrap cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>Thêm</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Footer Actions */}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
@@ -1173,6 +1667,94 @@ export function TasksView({
                 onChange={(e) => setFormDueDate(e.target.value)}
                 className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
               />
+            </div>
+          </div>
+
+          {/* Subtasks editor inside Create / Edit Modal */}
+          <div className="space-y-2 pt-1">
+            <div className="flex items-center justify-between text-xs">
+              <label className="font-medium text-slate-700">
+                Công việc con (chia nhỏ để tính % hoàn thành)
+              </label>
+              {formSubtasks.length > 0 && (
+                <span className="font-mono tabular-nums text-slate-500">
+                  {formSubtasks.filter((s) => s.completed).length}/{formSubtasks.length} đã xong
+                </span>
+              )}
+            </div>
+
+            {formSubtasks.length > 0 && (
+              <ul className="divide-y divide-slate-100 border border-slate-200 rounded-lg px-3 max-h-40 overflow-y-auto">
+                {formSubtasks.map((sub) => (
+                  <li key={sub.id} className="flex items-center justify-between gap-2 py-1.5 text-sm">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormSubtasks((prev) =>
+                          prev.map((item) =>
+                            item.id === sub.id
+                              ? { ...item, completed: !item.completed }
+                              : item
+                          )
+                        )
+                      }
+                      className="flex-1 flex items-center gap-2 text-left cursor-pointer"
+                    >
+                      <span
+                        className={`h-4 w-4 rounded border flex items-center justify-center shrink-0 ${
+                          sub.completed
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'bg-white border-slate-300'
+                        }`}
+                      >
+                        {sub.completed && <Check className="h-3 w-3 stroke-[2.5]" />}
+                      </span>
+                      <span
+                        className={
+                          sub.completed ? 'line-through text-slate-400' : 'text-slate-800'
+                        }
+                      >
+                        {sub.title}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormSubtasks((prev) => prev.filter((item) => item.id !== sub.id))
+                      }
+                      aria-label={`Xóa ${sub.title}`}
+                      className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={formSubtaskDraft}
+                onChange={(e) => setFormSubtaskDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddFormSubtask();
+                  }
+                }}
+                placeholder="Nhập công việc con rồi nhấn Thêm..."
+                className="flex-1 px-3 py-2 text-xs border border-slate-200 rounded-lg focus:border-brand focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={!formSubtaskDraft.trim()}
+                onClick={handleAddFormSubtask}
+                className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-lg whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Thêm</span>
+              </button>
             </div>
           </div>
 

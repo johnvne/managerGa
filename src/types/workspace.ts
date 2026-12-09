@@ -132,6 +132,13 @@ export type TaskCategory =
   | 'Bảo trì thiết bị'
   | 'Vận hành nhóm';
 
+export interface TaskSubtask {
+  id: string;
+  title: string;
+  completed: boolean;
+  completedAt?: string;
+}
+
 export interface TeamTask {
   id: string;
   title: string;
@@ -150,6 +157,7 @@ export interface TeamTask {
   completedAt?: string;
   relatedAssetCode?: string;
   category: TaskCategory;
+  subtasks?: TaskSubtask[];
   createdAt: string;
 }
 
